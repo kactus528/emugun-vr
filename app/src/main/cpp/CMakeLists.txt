@@ -15,12 +15,13 @@ add_library(emugunvr SHARED
     main.cpp
     xr_app.cpp
     gfx.cpp
-    room.cpp
+    scene.cpp
     text.cpp
     retro_host.cpp
     audio.cpp
-    menu.cpp
+    panel.cpp
     library.cpp
+    storage.cpp
     settings.cpp)
 
 target_include_directories(emugunvr PRIVATE

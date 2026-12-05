@@ -1,0 +1,114 @@
+#include "panel.h"
+#include <algorithm>
+#include <cmath>
+
+static constexpr float kPixelSize = 0.00085f;  // meters per texel
+
+void Panel::init(int rowsPerPage) {
+    rows_ = rowsPerPage;
+    texH_ = kHeaderH + rows_ * kRowH + kFooterH;
+    canvas_ = Canvas(kWidth, texH_);
+    tex_ = makeTexture(kWidth, texH_, true, true);
+}
+
+void Panel::setItems(std::vector<PanelItem> items) {
+    items_ = std::move(items);
+    page_ = 0;
+    hovered = -1;
+    dirty_ = true;
+}
+
+int Panel::perPage() const { return paged() ? rows_ - 1 : rows_; }
+int Panel::pageCount() const { return std::max(1, ((int)items_.size() + perPage() - 1) / perPage()); }
+int Panel::visibleRows() const {
+    int n = std::min(perPage(), (int)items_.size() - page_ * perPage());
+    return paged() ? n + 1 : n;  // + navigation row
+}
+
+void Panel::placeInFront(const Vec3& headPos, const Vec3& headForward, float dist, float side) {
+    Vec3 f = normalize(Vec3(headForward.x, 0, headForward.z));
+    if (length(f) < 0.1f) f = Vec3(0, 0, -1);
+    Vec3 r = cross(f, Vec3(0, 1, 0));
+    Vec3 c = headPos + f * dist + r * side;
+    c.y = headPos.y - 0.1f;
+    // Face the head.
+    rect = Rect3::facing(c, headPos - c, kWidth * kPixelSize / 2, texH_ * kPixelSize / 2);
+    MeshBuilder b;
+    b.quad(rect.center, rect.right * rect.hw, rect.up * rect.hh, {1, 1, 1}, 1);
+    quad.upload(b.v, b.idx);
+}
+
+int Panel::pick(const Vec3& o, const Vec3& d, int& side, float& tHit) const {
+    float t, u, v;
+    if (!open || !rect.hit(o, d, t, u, v)) return -1;
+    tHit = t;
+    float py = (1 - v) * 0.5f * texH_;
+    float px = (u + 1) * 0.5f * kWidth;
+    int row = (int)std::floor((py - kHeaderH) / kRowH);
+    if (py < kHeaderH || row < 0 || row >= visibleRows()) return -1;
+    bool nav = paged() && row == visibleRows() - 1;
+    side = px < kWidth * (nav ? 0.5f : 0.6f) ? -1 : 1;
+    return row;
+}
+
+void Panel::activate(int row, int side) {
+    if (row < 0 || row >= visibleRows()) return;
+    if (paged() && row == visibleRows() - 1) {
+        page_ = (page_ + side + pageCount()) % pageCount();
+        hovered = -1;
+        dirty_ = true;
+        return;
+    }
+    int idx = page_ * perPage() + row;
+    if (idx >= (int)items_.size()) return;
+    auto change = items_[idx].change;  // copy: the callback may replace the item list
+    bool hasValue = (bool)items_[idx].value;
+    dirty_ = true;
+    if (change) change(hasValue ? side : 0);
+}
+
+static std::string fit(const std::string& s, int maxChars, bool keepEnd) {
+    if ((int)s.size() <= maxChars) return s;
+    if (maxChars < 4) return s.substr(0, std::max(0, maxChars));
+    return keepEnd ? ".." + s.substr(s.size() - (maxChars - 2)) : s.substr(0, maxChars - 2) + "..";
+}
+
+void Panel::redraw() {
+    std::vector<std::string> vals;
+    for (auto& it : items_) vals.push_back(it.value ? it.value() : std::string());
+    vals.push_back(std::to_string(page_));
+    if (!dirty_ && vals == lastValues_ && hovered == lastHovered_) return;
+    dirty_ = false;
+    lastValues_ = vals;
+    lastHovered_ = hovered;
+
+    Canvas& c = canvas_;
+    c.clear(0x10131c);
+    c.frameRect(0, 0, kWidth, texH_, 2, 0x2b3650);
+    c.fillRect(0, 0, kWidth, kHeaderH, 0x1d2639);
+    c.text(20, 20, fit(title, (kWidth - 40) / 24, true), 3, 0xffc857, true);
+
+    int start = page_ * perPage();
+    int n = visibleRows();
+    for (int i = 0; i < n; ++i) {
+        int y = kHeaderH + i * kRowH;
+        bool hov = i == hovered;
+        bool nav = paged() && i == n - 1;
+        c.fillRect(8, y + 3, kWidth - 16, kRowH - 6, hov ? 0x34476e : (i % 2 ? 0x171c29 : 0x1a2030));
+        if (nav) {
+            std::string p = "<  page " + std::to_string(page_ + 1) + " / " + std::to_string(pageCount()) + "  >";
+            c.text((kWidth - Canvas::textWidth(p, 2)) / 2, y + 14, p, 2, 0xffc857);
+            continue;
+        }
+        const PanelItem& it = items_[start + i];
+        std::string v = it.value ? "< " + vals[start + i] + " >" : "";
+        int valChars = (int)v.size();
+        int maxLabel = (kWidth - 48) / 16 - valChars - (valChars ? 1 : 0);
+        bool isPath = !it.label.empty() && (it.label.find('/') != std::string::npos);
+        c.text(20, y + 14, fit(it.label, maxLabel, isPath), 2, hov ? 0xffffff : 0xd5dcef);
+        if (!v.empty()) c.text(kWidth - 20 - Canvas::textWidth(v, 2), y + 14, v, 2, 0xffc857);
+    }
+    if (!footer.empty())
+        c.text(20, kHeaderH + rows_ * kRowH + 12, fit(footer, (kWidth - 40) / 16, false), 2, 0x8fa0c0);
+    uploadTextureRGBA(tex_, kWidth, texH_, c.px.data());
+}

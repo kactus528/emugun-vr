@@ -1,110 +1,108 @@
-// EmuGun VR - play light gun games from emulated consoles in a VR retro room.
+// EmuGun VR - play light gun games from emulated consoles on a screen floating in the dark.
 #include "gfx.h"
 #include "library.h"
 #include "log.h"
-#include "menu.h"
+#include "panel.h"
 #include "retro_host.h"
-#include "room.h"
+#include "scene.h"
 #include "settings.h"
+#include "storage.h"
 #include "text.h"
 #include "xr_app.h"
 
+#include <GLES2/gl2ext.h>
 #include <android/native_activity.h>
 #include <android_native_app_glue.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <string>
 #include <sys/stat.h>
 
 namespace {
 
-constexpr int kEmuTexW = 1024, kEmuTexH = 512;
 constexpr int kIdleW = 512, kIdleH = 384;
-constexpr int kMarqW = 512, kMarqH = 96;
 constexpr float kPi = 3.14159265f;
-
-// Builds a model matrix from an orthonormal basis.
-Mat4 basisMat(const Vec3& c, const Vec3& r, const Vec3& u, const Vec3& n, float sx, float sy, float sz) {
-    Mat4 m = Mat4::identity();
-    m.m[0] = r.x * sx; m.m[1] = r.y * sx; m.m[2] = r.z * sx;
-    m.m[4] = u.x * sy; m.m[5] = u.y * sy; m.m[6] = u.z * sy;
-    m.m[8] = n.x * sz; m.m[9] = n.y * sz; m.m[10] = n.z * sz;
-    m.m[12] = c.x; m.m[13] = c.y; m.m[14] = c.z;
-    return m;
-}
-
-uint32_t hashColor(const std::string& s) {
-    uint32_t h = 2166136261u;
-    for (char c : s) h = (h ^ (uint8_t)c) * 16777619u;
-    static const uint32_t palette[] = {0x7a2e3b, 0x2e4f7a, 0x2e7a52, 0x6a2e7a, 0x7a5a2e,
-                                       0x2e6e7a, 0x7a3e2e, 0x3d3d7a, 0x5a7a2e, 0x7a2e66};
-    return palette[h % (sizeof(palette) / sizeof(palette[0]))];
-}
+constexpr float kDeg = kPi / 180.0f;
 
 struct HandState {
-    bool trig = false, grip = false, primary = false, secondary = false, menu = false, stickFlick = false;
+    bool trig = false, grip = false, menu = false, stickFlick = false;
     bool trigEdge = false, gripEdge = false;
-    // per-frame results
     bool gunOnScreen = false;
-    Vec3 hitRoom;              // screen hit point
-    float rayLen = 3.0f;       // for the laser / pointer
-    bool pointing = false;     // pointing at menu/shelf UI
-    Pose aimStage;             // adjusted aim pose
+    Vec3 hit;              // screen hit (stage space)
+    float rayLen = 3.0f;
+    bool pointing = false; // at a panel
+    Pose aim;              // adjusted aim pose (stage space)
 };
+
+std::string shortPath(const std::string& p) {
+    if (p.empty()) return "none";
+    std::string root = storage::kRoot;
+    if (p.compare(0, root.size(), root) == 0) return p.size() == root.size() ? "/" : p.substr(root.size());
+    return p;
+}
 
 struct App {
     android_app* android = nullptr;
+    JNIEnv* env = nullptr;
     XrApp xr;
     RetroHost emu;
-    Room room;
-    Menu menu;
+    Scene scene;
     Settings settings;
     Shader shader;
     bool resumed = false;
 
-    std::string baseDir, gamesDir, biosDir, savesDir, settingsPath, libDir;
+    std::string baseDir, appGamesDir, appBiosDir, savesDir, settingsPath, libDir;
     std::vector<GameEntry> games;
-    int page = 0;
 
-    Pose roomToStage;  // where the room sits in the play space
-    bool roomPlaced = false;
+    Panel menuP, libP, folderP;
+    Panel* active = nullptr;
+    enum class Pending { None, Library, GamesFolder, BiosFolder } pendingOpen = Pending::None;
+
+    // Folder browser state
+    std::string browsePath;
+    bool browseBios = false;
+    bool firstRun = false;
+    bool askedPermission = false;
+
+    Pose home;  // recentered origin; the screen is placed relative to this
+    bool homePlaced = false;
     float standingHeight = 1.6f;
     bool appliedRefresh = false;
+    bool wasFocused = false;
 
-    GLuint emuTex = 0, idleTex = 0, atlasTex = 0, marqTex = 0, prevTex = 0, nextTex = 0;
+    // Screen
+    Rect3 screen;
+    GLuint emuTex = 0, idleTex = 0;
+    int texW = 0, texH = 0;
+    bool haveFrame = false, anisotropy = false;
     uint64_t emuSeq = 0;
-    int emuW = 0, emuH = 0;
-    bool haveFrame = false;
-    std::string idleKey, marqKey;
+    std::string idleKey;
+    double grantAcc = 0;
+
+    // Move-screen mode
+    bool moveScreen = false;
+    float moveDist = 2.4f;
 
     HandState hands[2];
-    int hoverCase = -1;     // index into room.cases
-    int hoverButton = 0;    // -1 prev, +1 next
     XrTime lastTime = 0;
 
     // ---------------------------------------------------------------------
     void initPaths() {
         baseDir = android->activity->externalDataPath ? android->activity->externalDataPath : "/sdcard/EmuGunVR";
-        gamesDir = baseDir + "/games";
-        biosDir = baseDir + "/bios";
+        appGamesDir = baseDir + "/games";
+        appBiosDir = baseDir + "/bios";
         savesDir = baseDir + "/saves";
         settingsPath = baseDir + "/settings.cfg";
-        for (auto& d : {baseDir, gamesDir, biosDir, savesDir}) mkdir(d.c_str(), 0775);
-        // Drop a hint file so the folders are obvious in SideQuest's file browser.
-        std::string readme = gamesDir + "/PUT_GAMES_HERE.txt";
-        if (FILE* f = std::fopen(readme.c_str(), "wx")) {
-            std::fputs("Copy your own PS1 game dumps here (.cue+.bin, .chd, .pbp, .m3u).\n"
-                       "Put BIOS files (e.g. scph5501.bin) in the ../bios folder.\n", f);
-            std::fclose(f);
-        }
+        for (auto& d : {baseDir, appGamesDir, appBiosDir, savesDir}) mkdir(d.c_str(), 0775);
 
-        JNIEnv* env = nullptr;
 #ifdef __ANDROID__
         android->activity->vm->AttachCurrentThread(&env, nullptr);
 #else
         android->activity->vm->AttachCurrentThread((void**)&env, nullptr);
 #endif
+        storage::init(android->activity, env);
         jobject act = android->activity->clazz;
         jclass actCls = env->GetObjectClass(act);
         jmethodID getAI = env->GetMethodID(actCls, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
@@ -118,66 +116,18 @@ struct App {
         LOGI("paths: data=%s lib=%s", baseDir.c_str(), libDir.c_str());
     }
 
+    std::string biosDir() const { return settings.biosDir.empty() ? appBiosDir : settings.biosDir; }
+
     void initGraphics() {
         shader.build();
-        room.init();
-        room.build(settings);
-        menu.init();
-        emuTex = makeTexture(kEmuTexW, kEmuTexH, true, true);
+        scene.init();
+        menuP.init(18);
+        libP.init(16);
+        folderP.init(16);
         idleTex = makeTexture(kIdleW, kIdleH, true, true);
-        atlasTex = makeTexture(Room::kAtlasCols * Room::kCell, Room::kAtlasRows * Room::kCell, true, true);
-        marqTex = makeTexture(kMarqW, kMarqH, true, true);
-        prevTex = makeTexture(64, 48, true, false);
-        nextTex = makeTexture(64, 48, true, false);
-        for (int i = 0; i < 2; ++i) {
-            Canvas c(64, 48);
-            c.clear(0x24304a);
-            c.frameRect(0, 0, 64, 48, 3, 0xffc857);
-            c.text(16, 8, i ? ">" : "<", 4, 0xffffff);
-            uploadTextureRGBA(i ? nextTex : prevTex, 64, 48, c.px.data());
-        }
+        const char* ext = (const char*)glGetString(GL_EXTENSIONS);
+        anisotropy = ext && std::strstr(ext, "GL_EXT_texture_filter_anisotropic");
         buildMenu();
-    }
-
-    int pageCount() const { return std::max(1, (int)(games.size() + Room::kPerPage - 1) / Room::kPerPage); }
-
-    void rescan() {
-        games = scanGames(gamesDir);
-        page = std::min(page, pageCount() - 1);
-        refreshShelf();
-        idleKey.clear();
-        LOGI("found %zu games", games.size());
-    }
-
-    void refreshShelf() {
-        room.buildShelf(page * Room::kPerPage, (int)games.size());
-        Canvas c(Room::kAtlasCols * Room::kCell, Room::kAtlasRows * Room::kCell);
-        c.clear(0x101010);
-        for (auto& cs : room.cases) {
-            if (cs.gameIndex < 0) continue;
-            const GameEntry& g = games[cs.gameIndex];
-            int x0 = (cs.cell % Room::kAtlasCols) * Room::kCell, y0 = (cs.cell / Room::kAtlasCols) * Room::kCell;
-            uint32_t bg = hashColor(g.title);
-            c.fillRect(x0, y0, Room::kCell, Room::kCell, bg);
-            c.fillRect(x0, y0, Room::kCell, 34, 0x111111);
-            c.text(x0 + 10, y0 + 9, "PS1", 2, 0xd0d0d0);
-            c.text(x0 + Room::kCell - 10 - Canvas::textWidth("GUN", 2), y0 + 9, "GUN", 2, 0xffc857);
-            auto lines = Canvas::wrap(g.title, 9, 5);
-            int ty = y0 + 50 + (5 - (int)lines.size()) * 14;
-            for (auto& l : lines) {
-                int tx = x0 + (Room::kCell - Canvas::textWidth(l, 3)) / 2;
-                c.text(tx, ty, l, 3, 0xffffff, true);
-                ty += 30;
-            }
-            c.frameRect(x0 + 4, y0 + 4, Room::kCell - 8, Room::kCell - 8, 3, 0x000000);
-        }
-        uploadTextureRGBA(atlasTex, c.w, c.h, c.px.data());
-        marqKey.clear();
-    }
-
-    void applyTvSettings() {
-        room.build(settings);
-        refreshShelf();
     }
 
     void saveSettings() { settings.save(settingsPath); }
@@ -187,32 +137,227 @@ struct App {
         emu.setOption("pcsx_rearmed_gunconadjusty", std::to_string(settings.gunconAdjustY));
     }
 
+    void rescan() {
+        games = settings.gamesDir.empty() ? std::vector<GameEntry>() : scanGames(settings.gamesDir);
+        LOGI("found %zu games in %s", games.size(), settings.gamesDir.c_str());
+        buildLibrary();
+        idleKey.clear();
+    }
+
+    // ---- panels -----------------------------------------------------------
+    void openPanel(Panel& p) {
+        if (!xr.headValid) return;
+        if (active && active != &p) active->open = false;
+        active = &p;
+        p.open = true;
+        moveScreen = false;
+        p.placeInFront(xr.head.p, xr.head.q.rotate({0, 0, -1}), 0.85f);
+        p.markDirty();
+    }
+    void closePanels() {
+        if (active) active->open = false;
+        active = nullptr;
+    }
+
+    void buildLibrary() {
+        std::vector<PanelItem> items;
+        if (settings.gamesDir.empty()) {
+            items.push_back({"Pick your games folder...", {}, [this](int) { openFolderBrowser(false); }});
+        } else if (games.empty()) {
+            items.push_back({"No games found in " + shortPath(settings.gamesDir), {}, {}});
+            items.push_back({"Pick a different folder...", {}, [this](int) { openFolderBrowser(false); }});
+            items.push_back({"Rescan", {}, [this](int) { rescan(); }});
+        } else {
+            for (size_t i = 0; i < games.size(); ++i)
+                items.push_back({games[i].title, {}, [this, i](int) { loadGame(i); }});
+        }
+        libP.title = "CHOOSE A GAME" + (games.empty() ? std::string() : " (" + std::to_string(games.size()) + ")");
+        libP.footer = "Games: " + shortPath(settings.gamesDir);
+        libP.setItems(std::move(items));
+    }
+
+    void loadGame(size_t i) {
+        if (i >= games.size()) return;
+        emu.setSystemDir(biosDir());
+        if (xr.headValid) standingHeight = xr.head.p.y;
+        emu.load(games[i], settings.player2Gun);
+        haveFrame = false;
+        idleKey.clear();
+        closePanels();
+    }
+
+    void openFolderBrowser(bool bios) {
+        browseBios = bios;
+        std::string cur = bios ? settings.biosDir : settings.gamesDir;
+        browsePath = !cur.empty() && storage::canList(cur) ? cur : storage::kRoot;
+        if (!storage::hasPermission() && !askedPermission) {
+            askedPermission = true;
+            storage::requestPermission();
+        }
+        buildFolderItems();
+        openPanel(folderP);
+    }
+
+    void chooseFolder(const std::string& dir) {
+        if (browseBios) {
+            settings.biosDir = dir;
+            saveSettings();
+            emu.setSystemDir(biosDir());
+            closePanels();
+            pendingOpen = Pending::Library;
+            firstRun = false;
+        } else {
+            settings.gamesDir = dir;
+            saveSettings();
+            rescan();
+            closePanels();
+            pendingOpen = firstRun ? Pending::BiosFolder : Pending::Library;
+        }
+    }
+
+    void buildFolderItems() {
+        std::vector<PanelItem> items;
+        folderP.title = browseBios ? "PICK BIOS FOLDER" : "PICK GAMES FOLDER";
+        if (!storage::hasPermission() && !storage::canList(storage::kRoot)) {
+            items.push_back({"Allow storage access (prompt)", {}, [this](int) { storage::requestPermission(); }});
+            items.push_back({"I allowed it - check again", {}, [this](int) { buildFolderItems(); }});
+            items.push_back({"Use the app's own folder instead", {}, [this](int) {
+                                 chooseFolder(browseBios ? appBiosDir : appGamesDir);
+                             }});
+            folderP.footer = "Or: Quest Settings > Apps > EmuGun VR > Permissions";
+            folderP.setItems(std::move(items));
+            return;
+        }
+        if (browseBios) {
+            int n = storage::countBiosFiles(browsePath);
+            items.push_back({"USE THIS FOLDER (" + std::to_string(n) + " BIOS file" + (n == 1 ? "" : "s") + ")", {},
+                             [this](int) { chooseFolder(browsePath); }});
+            items.push_back({"Skip - use the built-in BIOS", {}, [this](int) { chooseFolder(""); }});
+        } else {
+            int n = storage::countGameFiles(browsePath);
+            items.push_back({"USE THIS FOLDER (" + std::to_string(n) + " game" + (n == 1 ? "" : "s") + ")", {},
+                             [this](int) { chooseFolder(browsePath); }});
+        }
+        if (browsePath != storage::kRoot && browsePath.size() > 1)
+            items.push_back({".. (up one folder)", {}, [this](int) {
+                                 browsePath = storage::parent(browsePath);
+                                 buildFolderItems();
+                             }});
+        for (auto& d : storage::listSubdirs(browsePath)) {
+            std::string next = browsePath + "/" + d;
+            items.push_back({"> " + d, {}, [this, next](int) {
+                                 browsePath = next;
+                                 buildFolderItems();
+                             }});
+        }
+        folderP.footer = shortPath(browsePath);
+        folderP.setItems(std::move(items));
+    }
+
+    // ---- refresh rate -----------------------------------------------------
+    float pickRefresh() {
+        auto rates = xr.refreshRates();
+        if (rates.empty()) return 0;
+        auto has = [&](float hz) {
+            for (float r : rates)
+                if (std::fabs(r - hz) < 0.5f) return r;
+            return 0.0f;
+        };
+        if (settings.refreshRate > 0) {
+            if (float r = has((float)settings.refreshRate)) return r;
+        }
+        for (float pref : {120.0f, 90.0f, 72.0f})
+            if (float r = has(pref)) return r;
+        return rates.back();
+    }
+
+    // ---- screen -----------------------------------------------------------
+    void updateScreenRect() {
+        Vec3 c = home.apply({settings.screenX, settings.screenY, settings.screenZ});
+        c.y = settings.screenY;
+        Quat q = home.q * Quat::axisAngle({0, 1, 0}, settings.screenYaw * kDeg);
+        Vec3 n = q.rotate({0, 0, 1});
+        float w = settings.screenWidth;
+        screen = Rect3::facing(c, n, w / 2, w * 0.375f);
+    }
+
+    void setScreenFromStage(const Vec3& c, const Vec3& normal) {
+        Pose inv = home.inverse();
+        Vec3 l = inv.apply(c);
+        Vec3 ln = inv.q.rotate(normal);
+        settings.screenX = l.x;
+        settings.screenZ = l.z;
+        settings.screenY = c.y;
+        settings.screenYaw = std::atan2(ln.x, ln.z) / kDeg;
+    }
+
     void recenter() {
         if (!xr.headValid) return;
         Vec3 f = xr.head.q.rotate({0, 0, -1});
         float yaw = std::atan2(-f.x, -f.z);
-        roomToStage.q = Quat::axisAngle({0, 1, 0}, yaw);
-        roomToStage.p = {xr.head.p.x, 0, xr.head.p.z};
-        roomPlaced = true;
+        home.q = Quat::axisAngle({0, 1, 0}, yaw);
+        home.p = {xr.head.p.x, 0, xr.head.p.z};
+        homePlaced = true;
     }
 
-    void setStandingHeight() {
-        if (xr.headValid) standingHeight = xr.head.p.y;
-    }
-
-    // ---------------------------------------------------------------------
+    // ---- settings menu ----------------------------------------------------
     void buildMenu() {
         auto onOff = [](bool b) { return std::string(b ? "On" : "Off"); };
         auto& S = settings;
-        auto saved = [this](std::function<void()> f) { return [this, f](int) { f(); saveSettings(); }; };
-        menu.items = {
-            {"Resume", {}, [this](int) { menu.open = false; }},
-            {"Reset game", {}, [this](int) { emu.reset(); menu.open = false; }},
-            {"Eject game", {}, [this](int) { emu.unload(); haveFrame = false; menu.open = false; }},
+        auto toggle = [this](bool& b) { return [this, &b](int) { b = !b; saveSettings(); }; };
+        auto fmt = [](const char* f, float v) { char b[24]; std::snprintf(b, sizeof b, f, v); return std::string(b); };
+        std::vector<PanelItem> items = {
+            {"Choose game", {}, [this](int) { openPanel(libP); }},
+            {"Resume", {}, [this](int) { closePanels(); }},
+            {"Reset game", {}, [this](int) { emu.reset(); closePanels(); }},
+            {"Eject game", {}, [this](int) { emu.unload(); haveFrame = false; idleKey.clear(); closePanels(); }},
+            {"Games folder", [&S] { return shortPath(S.gamesDir); }, [this](int) { openFolderBrowser(false); }},
+            {"BIOS folder", [&S] { return S.biosDir.empty() ? std::string("built-in") : shortPath(S.biosDir); },
+             [this](int) { openFolderBrowser(true); }},
+            {"Screen distance",
+             [this, fmt] { return fmt("%.1f m", std::sqrt(settings.screenX * settings.screenX + settings.screenZ * settings.screenZ)); },
+             [this](int d) {
+                 float x = settings.screenX, z = settings.screenZ, len = std::sqrt(x * x + z * z);
+                 if (len < 0.01f) { x = 0; z = -1; len = 1; }
+                 float nl = std::clamp(len + d * 0.2f, 0.8f, 12.0f);
+                 settings.screenX = x / len * nl;
+                 settings.screenZ = z / len * nl;
+                 saveSettings();
+             }},
+            {"Screen size", [this, fmt] { return fmt("%.1f m wide", settings.screenWidth); },
+             [this](int d) { settings.screenWidth = std::clamp(settings.screenWidth + d * 0.2f, 0.6f, 10.0f); saveSettings(); }},
+            {"Screen height", [this, fmt] { return fmt("%.2f m", settings.screenY); },
+             [this](int d) { settings.screenY = std::clamp(settings.screenY + d * 0.1f, 0.3f, 4.0f); saveSettings(); }},
+            {"Move screen (aim, then trigger)", {}, [this](int) {
+                 closePanels();
+                 moveScreen = true;
+                 if (xr.hands[1].aimValid) moveDist = std::max(0.8f, length(screen.center - xr.hands[1].aim.p));
+             }},
+            {"Reset screen position", {}, [this](int) { settings.resetScreen(); saveSettings(); }},
+            {"Smooth picture", [&S, onOff] { return onOff(S.smoothPicture); },
+             [this](int) { settings.smoothPicture = !settings.smoothPicture; texW = texH = 0; emuSeq = 0; saveSettings(); }},
+            {"Scanlines", [&S, onOff] { return onOff(S.scanlines); }, toggle(settings.scanlines)},
+            {"Floor grid", [&S, onOff] { return onOff(S.floorGrid); }, toggle(settings.floorGrid)},
+            {"Refresh rate",
+             [this] {
+                 int hz = (int)std::lround(xr.displayHz);
+                 return settings.refreshRate ? std::to_string(settings.refreshRate) + " Hz"
+                                             : "Auto (" + std::to_string(hz) + ")";
+             },
+             [this](int d) {
+                 std::vector<int> opts = {0};
+                 for (float r : xr.refreshRates()) opts.push_back((int)std::lround(r));
+                 int cur = 0;
+                 for (size_t i = 0; i < opts.size(); ++i)
+                     if (opts[i] == settings.refreshRate) cur = (int)i;
+                 settings.refreshRate = opts[std::clamp(cur + d, 0, (int)opts.size() - 1)];
+                 if (float r = pickRefresh()) xr.requestRefreshRate(r);
+                 saveSettings();
+             }},
             {"2nd gun (left hand)", [&S, onOff] { return onOff(S.player2Gun); },
-             saved([this] { settings.player2Gun = !settings.player2Gun; emu.setPlayer2(settings.player2Gun); })},
-            {"Crosshair", [&S, onOff] { return onOff(S.crosshair); }, saved([this] { settings.crosshair = !settings.crosshair; })},
-            {"Laser sight", [&S, onOff] { return onOff(S.laser); }, saved([this] { settings.laser = !settings.laser; })},
+             [this](int) { settings.player2Gun = !settings.player2Gun; emu.setPlayer2(settings.player2Gun); saveSettings(); }},
+            {"Crosshair", [&S, onOff] { return onOff(S.crosshair); }, toggle(settings.crosshair)},
+            {"Laser sight", [&S, onOff] { return onOff(S.laser); }, toggle(settings.laser)},
             {"Gun angle", [&S] { return std::to_string(S.gunAngleDeg) + " deg"; },
              [this](int d) { settings.gunAngleDeg = std::clamp(settings.gunAngleDeg + d * 5, -30, 45); saveSettings(); }},
             {"Aim trim X", [&S] { return std::to_string(S.gunconAdjustX) + "%"; },
@@ -220,32 +365,18 @@ struct App {
             {"Aim trim Y", [&S] { return std::to_string(S.gunconAdjustY) + "%"; },
              [this](int d) { settings.gunconAdjustY = std::clamp(settings.gunconAdjustY + d, -40, 40); applyCoreOptions(); saveSettings(); }},
             {"Duck to take cover", [&S, onOff] { return onOff(S.physicalDuck); },
-             saved([this] { settings.physicalDuck = !settings.physicalDuck; setStandingHeight(); })},
-            {"Cover button", [&S] { return std::string(S.coverButton ? "GunCon B" : "GunCon A"); },
-             saved([this] { settings.coverButton ^= 1; })},
-            {"Ducking presses it", [&S] { return std::string(S.coverHoldToHide ? "Yes" : "Inverted"); },
-             saved([this] { settings.coverHoldToHide = !settings.coverHoldToHide; })},
-            {"Set standing height", {}, [this](int) { setStandingHeight(); }},
-            {"TV distance", [&S] { char b[16]; std::snprintf(b, sizeof b, "%.1f m", S.tvDistance); return std::string(b); },
-             [this](int d) { settings.tvDistance = std::clamp(settings.tvDistance + d * 0.2f, 1.2f, 4.0f); applyTvSettings(); saveSettings(); }},
-            {"TV size", [&S] { const char* n[] = {"Small", "Medium", "Large"}; return std::string(n[std::clamp(S.tvSize, 0, 2)]); },
-             [this](int d) { settings.tvSize = std::clamp(settings.tvSize + d, 0, 2); applyTvSettings(); saveSettings(); }},
-            {"Scanlines", [&S, onOff] { return onOff(S.scanlines); }, saved([this] { settings.scanlines = !settings.scanlines; })},
-            {"Refresh rate", [&S] { return std::to_string(S.refreshRate) + " Hz"; },
-             [this](int d) {
-                 auto rates = xr.refreshRates();
-                 if (rates.empty()) return;
-                 std::sort(rates.begin(), rates.end());
-                 int cur = 0;
-                 for (size_t i = 0; i < rates.size(); ++i)
-                     if (std::fabs(rates[i] - settings.refreshRate) < 0.5f) cur = (int)i;
-                 cur = std::clamp(cur + d, 0, (int)rates.size() - 1);
-                 settings.refreshRate = (int)std::lround(rates[cur]);
-                 xr.requestRefreshRate(rates[cur]);
+             [this](int) {
+                 settings.physicalDuck = !settings.physicalDuck;
+                 if (xr.headValid) standingHeight = xr.head.p.y;
                  saveSettings();
              }},
-            {"Stick movement", [&S, onOff] { return onOff(S.stickMove); }, saved([this] { settings.stickMove = !settings.stickMove; })},
-            {"Move speed", [&S] { char b[16]; std::snprintf(b, sizeof b, "%.1f m/s", S.moveSpeed); return std::string(b); },
+            {"Cover button", [&S] { return std::string(S.coverButton ? "GunCon B" : "GunCon A"); },
+             [this](int) { settings.coverButton ^= 1; saveSettings(); }},
+            {"Ducking presses it", [&S] { return std::string(S.coverHoldToHide ? "Yes" : "Inverted"); },
+             toggle(settings.coverHoldToHide)},
+            {"Set standing height", {}, [this](int) { if (xr.headValid) standingHeight = xr.head.p.y; }},
+            {"Stick movement", [&S, onOff] { return onOff(S.stickMove); }, toggle(settings.stickMove)},
+            {"Move speed", [this, fmt] { return fmt("%.2f m/s", settings.moveSpeed); },
              [this](int d) { settings.moveSpeed = std::clamp(settings.moveSpeed + d * 0.25f, 0.25f, 3.0f); saveSettings(); }},
             {"Snap turn", [&S] { return S.snapTurnDeg ? std::to_string(S.snapTurnDeg) + " deg" : std::string("Off"); },
              [this](int d) {
@@ -254,69 +385,68 @@ struct App {
                  settings.snapTurnDeg = opts[std::clamp(i + d, 0, 2)];
                  saveSettings();
              }},
-            {"Recenter room here", {}, [this](int) { recenter(); menu.open = false; }},
+            {"Recenter (screen in front of me)", {}, [this](int) { recenter(); closePanels(); }},
             {"Rescan games folder", {}, [this](int) { rescan(); }},
         };
-        menu.footer = "Trigger: pick  Left/right half: -/+";
+        menuP.title = "EMUGUN VR";
+        menuP.footer = "Trigger picks. Left/right half of a row: - / +";
+        menuP.setItems(std::move(items));
     }
 
-    // ---------------------------------------------------------------------
+    // ---- idle screen ------------------------------------------------------
     void updateIdleScreen() {
         std::string status = emu.status();
-        std::string key = std::to_string(games.size()) + "|" + status + "|" + (emu.running() ? "1" : "0");
+        std::string key = settings.gamesDir + "|" + std::to_string(games.size()) + "|" + status + "|" +
+                          (emu.running() ? "1" : "0");
         if (key == idleKey) return;
         idleKey = key;
         Canvas c(kIdleW, kIdleH);
-        c.clear(0x0b1a3a);
-        for (int y = 0; y < kIdleH; y += 4) c.fillRect(0, y, kIdleW, 1, 0x0a1633);
-        c.text((kIdleW - Canvas::textWidth("EMUGUN VR", 5)) / 2, 30, "EMUGUN VR", 5, 0xffc857, true);
-        int y = 100;
+        c.clear(0x05070c);
+        c.text((kIdleW - Canvas::textWidth("EMUGUN VR", 5)) / 2, 40, "EMUGUN VR", 5, 0xffc857, true);
+        int y = 120;
         auto line = [&](const std::string& s, uint32_t col, int scale = 2) {
             for (auto& l : Canvas::wrap(s, (kIdleW - 32) / (8 * scale), 3)) {
-                c.text(16, y, l, scale, col, true);
+                c.text((kIdleW - Canvas::textWidth(l, scale)) / 2, y, l, scale, col, true);
                 y += 10 * scale;
             }
-            y += 6;
+            y += 8;
         };
-        if (emu.running()) {
-            line("Loading...", 0xffffff, 3);
-        } else if (games.empty()) {
-            line("No games found.", 0xff8a8a, 3);
-            line("Copy your own game files to:", 0xffffff);
-            line("Android/data/com.kactus528.emugunvr/files/games", 0x9fd3ff);
-            line("BIOS files go in .../files/bios", 0xffffff);
-            line("Then: left Menu button > Rescan games folder", 0xd0d0d0);
-        } else {
-            line(std::to_string(games.size()) + " game" + (games.size() == 1 ? "" : "s") + " on the shelf", 0xffffff, 3);
-            line("Point at a case on the shelf to your left and squeeze the grip to play.", 0xd0e0ff);
-            line("Left Menu button opens settings.", 0xd0d0d0);
-        }
+        if (emu.running()) line("Loading...", 0xffffff, 3);
+        else if (settings.gamesDir.empty()) line("Pick your games folder to begin.", 0xffffff);
+        else if (games.empty()) line("No games found in " + shortPath(settings.gamesDir), 0xff9a8a);
+        else line("Left controller Menu button > Choose game", 0xd0e0ff);
         if (!status.empty()) line(status, 0xffd27f);
         uploadTextureRGBA(idleTex, kIdleW, kIdleH, c.px.data());
     }
 
-    void updateMarquee() {
-        std::string text;
-        if (hoverCase >= 0 && room.cases[hoverCase].gameIndex >= 0) text = games[room.cases[hoverCase].gameIndex].title;
-        std::string key = text + "|" + std::to_string(page);
-        if (key == marqKey) return;
-        marqKey = key;
-        Canvas c(kMarqW, kMarqH);
-        c.clear(0x14141c);
-        c.frameRect(0, 0, kMarqW, kMarqH, 3, 0xffc857);
-        if (!text.empty()) {
-            auto lines = Canvas::wrap(text, 30, 2);
-            int y = lines.size() == 1 ? 28 : 14;
-            for (auto& l : lines) {
-                c.text((kMarqW - Canvas::textWidth(l, 2)) / 2, y, l, 2, 0xffffff, true);
-                y += 22;
+    void uploadEmuFrame(const uint32_t* px, int w, int h) {
+        if (!px || w <= 0 || h <= 0) { haveFrame = false; return; }
+        if (w != texW || h != texH || !emuTex) {
+            if (emuTex) glDeleteTextures(1, &emuTex);
+            glGenTextures(1, &emuTex);
+            glBindTexture(GL_TEXTURE_2D, emuTex);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            if (settings.smoothPicture) {
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                if (anisotropy) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 4.0f);
+            } else {
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
             }
-            c.text((kMarqW - Canvas::textWidth("squeeze grip to play", 1)) / 2, kMarqH - 16, "squeeze grip to play", 1, 0xffc857);
+            texW = w;
+            texH = h;
         } else {
-            std::string p = "GAMES  -  page " + std::to_string(page + 1) + "/" + std::to_string(pageCount());
-            c.text((kMarqW - Canvas::textWidth(p, 2)) / 2, 38, p, 2, 0xffc857, true);
+            glBindTexture(GL_TEXTURE_2D, emuTex);
+            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
         }
-        uploadTextureRGBA(marqTex, kMarqW, kMarqH, c.px.data());
+        // Mipmaps stop the picture shimmering when the screen is far away or seen at an angle.
+        if (settings.smoothPicture) glGenerateMipmap(GL_TEXTURE_2D);
+        haveFrame = true;
     }
 
     // ---------------------------------------------------------------------
@@ -325,15 +455,25 @@ struct App {
         lastTime = t;
 
         if (!appliedRefresh && xr.sessionRunning()) {
-            xr.requestRefreshRate((float)settings.refreshRate);
+            if (float r = pickRefresh()) xr.requestRefreshRate(r);
             appliedRefresh = true;
         }
-        if (xr.headValid && (!roomPlaced || xr.consumeSpaceChanged())) {
+        if (xr.headValid && (!homePlaced || xr.consumeSpaceChanged())) {
             recenter();
-            setStandingHeight();
+            standingHeight = xr.head.p.y;
+        }
+        // Coming back from the permission prompt or the system menu: refresh the folder list.
+        bool focused = xr.focused();
+        if (focused && !wasFocused && active == &folderP) buildFolderItems();
+        wasFocused = focused;
+
+        if (xr.headValid && pendingOpen != Pending::None) {
+            Pending p = pendingOpen;
+            pendingOpen = Pending::None;
+            if (p == Pending::Library) openPanel(libP);
+            else openFolderBrowser(p == Pending::BiosFolder);
         }
 
-        // Button edges
         for (int h = 0; h < 2; ++h) {
             HandInput& in = xr.hands[h];
             HandState& s = hands[h];
@@ -343,47 +483,56 @@ struct App {
             s.gripEdge = grip && !s.grip;
             s.trig = trig;
             s.grip = grip;
-            // Aim with the configurable downward angle.
-            s.aimStage = in.aim;
-            s.aimStage.q = in.aim.q * Quat::axisAngle({1, 0, 0}, -settings.gunAngleDeg * kPi / 180.0f);
+            s.aim = in.aim;
+            s.aim.q = in.aim.q * Quat::axisAngle({1, 0, 0}, -settings.gunAngleDeg * kDeg);
         }
         bool menuBtn = xr.hands[0].menu;
         if (menuBtn && !hands[0].menu) {
-            menu.open = !menu.open;
-            if (menu.open && xr.headValid) menu.place(xr.head.p, xr.head.q.rotate({0, 0, -1}));
+            if (active) closePanels();
+            else if (moveScreen) moveScreen = false;
+            else openPanel(menuP);
         }
         hands[0].menu = menuBtn;
 
         // Player-driven movement only (off by default).
-        if (xr.headValid && !menu.open) {
+        if (xr.headValid && !active && !moveScreen) {
             Vec3 f = xr.head.q.rotate({0, 0, -1});
             f = normalize(Vec3(f.x, 0, f.z));
             Vec3 r = cross(f, {0, 1, 0});
             if (settings.stickMove) {
                 Vec2 st = xr.hands[0].stick;
-                if (std::fabs(st.x) > 0.2f || std::fabs(st.y) > 0.2f) {
-                    Vec3 move = (r * st.x + f * st.y) * (settings.moveSpeed * dt);
-                    roomToStage.p = roomToStage.p - move;
-                }
+                if (std::fabs(st.x) > 0.2f || std::fabs(st.y) > 0.2f)
+                    home.p = home.p - (r * st.x + f * st.y) * (settings.moveSpeed * dt);
             }
             if (settings.snapTurnDeg) {
                 float sx = xr.hands[1].stick.x;
                 bool flick = std::fabs(sx) > 0.75f;
                 if (flick && !hands[1].stickFlick) {
-                    float ang = (sx > 0 ? 1.0f : -1.0f) * settings.snapTurnDeg * kPi / 180.0f;
-                    Quat q = Quat::axisAngle({0, 1, 0}, ang);
+                    Quat q = Quat::axisAngle({0, 1, 0}, (sx > 0 ? 1.0f : -1.0f) * settings.snapTurnDeg * kDeg);
                     Vec3 pivot{xr.head.p.x, 0, xr.head.p.z};
-                    Pose turn{q, pivot - q.rotate(pivot)};
-                    roomToStage = turn * roomToStage;
+                    home = Pose{q, pivot - q.rotate(pivot)} * home;
                 }
                 hands[1].stickFlick = std::fabs(sx) > 0.4f && (flick || hands[1].stickFlick);
             }
         }
 
-        Pose stageToRoom = roomToStage.inverse();
+        // Move-screen mode: the screen rides the right-hand ray and turns to face you.
+        if (moveScreen && xr.hands[1].aimValid && xr.headValid) {
+            moveDist = std::clamp(moveDist + xr.hands[1].stick.y * 2.0f * dt, 0.8f, 12.0f);
+            settings.screenWidth = std::clamp(settings.screenWidth + xr.hands[0].stick.y * 1.0f * dt, 0.6f, 10.0f);
+            Vec3 o = xr.hands[1].aim.p, d = xr.hands[1].aim.q.rotate({0, 0, -1});
+            Vec3 c = o + d * moveDist;
+            setScreenFromStage(c, xr.head.p - c);
+            if (hands[1].trigEdge || hands[0].trigEdge) {
+                moveScreen = false;
+                saveSettings();
+                xr.haptic(1, 0.4f, 0.05f);
+            }
+        }
+        updateScreenRect();
+
         InputFrame frame{};
-        hoverCase = -1;
-        menu.hovered = -1;
+        if (active) active->hovered = -1;
 
         for (int h = 0; h < 2; ++h) {
             HandState& s = hands[h];
@@ -392,117 +541,70 @@ struct App {
             s.pointing = false;
             s.rayLen = 3.0f;
             if (!in.aimValid) continue;
-            Vec3 oS = s.aimStage.p, dS = s.aimStage.q.rotate({0, 0, -1});
+            Vec3 o = s.aim.p, d = s.aim.q.rotate({0, 0, -1});
             bool isGun = h == 1 || settings.player2Gun;
             int port = h == 1 ? 0 : 1;
 
-            // 1. Menu
-            if (menu.open) {
+            if (active) {
                 int side = 0;
-                float t = 0;
-                int row = menu.pick(oS, dS, side, t);
+                float tHit = 0;
+                int row = active->pick(o, d, side, tHit);
                 if (row >= 0) {
                     s.pointing = true;
-                    s.rayLen = t;
-                    menu.hovered = row;
+                    s.rayLen = tHit;
+                    active->hovered = row;
                     if (s.trigEdge || s.gripEdge) {
-                        menu.activate(row, side);
                         xr.haptic(h, 0.3f, 0.02f);
+                        active->activate(row, side);  // may close or swap panels
+                        if (!active) break;
                     }
                 }
-                continue;  // no gameplay input while the menu is open
-            }
-
-            Vec3 o = stageToRoom.apply(oS), d = stageToRoom.q.rotate(dS);
-
-            // 2. Shelf
-            float best = 1e9f;
-            int bestCase = -1, bestBtn = 0;
-            float t, u, v;
-            for (size_t i = 0; i < room.cases.size(); ++i)
-                if (room.cases[i].gameIndex >= 0 && room.cases[i].rect.hit(o, d, t, u, v) && t < best) {
-                    best = t;
-                    bestCase = (int)i;
-                }
-            if (pageCount() > 1) {
-                if (room.pagePrev.hit(o, d, t, u, v) && t < best) { best = t; bestCase = -1; bestBtn = -1; }
-                if (room.pageNext.hit(o, d, t, u, v) && t < best) { best = t; bestCase = -1; bestBtn = 1; }
-            }
-            float screenT = 1e9f, su = 0, sv = 0;
-            bool onScreen = room.screen.hit(o, d, screenT, su, sv);
-            if ((bestCase >= 0 || bestBtn) && (!onScreen || best < screenT)) {
-                s.pointing = true;
-                s.rayLen = best;
-                bool pick = s.gripEdge || (s.trigEdge && !emu.running());
-                if (bestCase >= 0) {
-                    hoverCase = bestCase;
-                    if (pick) {
-                        const GameEntry& g = games[room.cases[bestCase].gameIndex];
-                        setStandingHeight();
-                        emu.load(g, settings.player2Gun);
-                        haveFrame = false;
-                        idleKey.clear();
-                        xr.haptic(h, 0.6f, 0.08f);
-                    }
-                } else if (pick) {
-                    page = (page + bestBtn + pageCount()) % pageCount();
-                    refreshShelf();
-                    xr.haptic(h, 0.3f, 0.03f);
-                }
-                if (isGun) frame.gun[port].offscreen = true;
                 continue;
             }
+            if (moveScreen || !isGun) continue;
 
-            // 3. Gun at the TV
-            if (!isGun) continue;
             GunState& g = frame.gun[port];
-            if (onScreen) {
+            float t, u, v;
+            if (screen.hit(o, d, t, u, v)) {
                 s.gunOnScreen = true;
-                s.hitRoom = o + d * screenT;
-                s.rayLen = screenT;
+                s.hit = o + d * t;
+                s.rayLen = t;
                 g.offscreen = false;
-                g.x = (int16_t)std::clamp(su * 32767.0f, -32767.0f, 32767.0f);
-                g.y = (int16_t)std::clamp(-sv * 32767.0f, -32767.0f, 32767.0f);
+                g.x = (int16_t)std::clamp(u * 32767.0f, -32767.0f, 32767.0f);
+                g.y = (int16_t)std::clamp(-v * 32767.0f, -32767.0f, 32767.0f);
             } else {
                 g.offscreen = true;
             }
             g.trigger = s.trig;
-            g.reload = s.grip;  // grip = instant off-screen reload
+            g.reload = s.grip;
             g.auxA = in.primary;
             g.auxB = in.secondary;
             if (s.trigEdge && emu.running()) xr.haptic(h, 0.55f, 0.04f);
         }
 
-        // Cover pedal from physical ducking (player 1).
         if (settings.physicalDuck && emu.running() && xr.headValid) {
             bool ducking = xr.head.p.y < standingHeight - settings.duckDepthCm / 100.0f;
             bool press = settings.coverHoldToHide ? ducking : !ducking;
-            if (press) {
-                if (settings.coverButton) frame.gun[0].auxB = true;
-                else frame.gun[0].auxA = true;
-            }
+            if (press) (settings.coverButton ? frame.gun[0].auxB : frame.gun[0].auxA) = true;
         }
 
-        emu.setPaused(menu.open || !xr.focused());
+        bool paused = active == &menuP || !focused;
+        emu.setPaused(paused);
         emu.submitInput(frame);
+        if (!paused) {
+            grantAcc += emu.fps() / std::max(30.0, xr.displayHz);
+            int n = (int)grantAcc;
+            grantAcc -= n;
+            emu.grantFrames(n);
+        } else {
+            grantAcc = 0;
+        }
 
-        // Pull the newest emulator frame.
-        emu.fetchFrame(emuSeq, [this](const uint32_t* px, int w, int h) {
-            if (!px) { haveFrame = false; return; }
-            emuW = std::min(w, kEmuTexW);
-            emuH = std::min(h, kEmuTexH);
-            glBindTexture(GL_TEXTURE_2D, emuTex);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, w);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, emuW, emuH, GL_RGBA, GL_UNSIGNED_BYTE, px);
-            glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
-            haveFrame = true;
-        });
+        emu.fetchFrame(emuSeq, [this](const uint32_t* px, int w, int h) { uploadEmuFrame(px, w, h); });
         if (!emu.running()) haveFrame = false;
 
         updateIdleScreen();
-        updateMarquee();
-        if (menu.open) menu.redraw();
+        if (active) active->redraw();
     }
 
     // ---------------------------------------------------------------------
@@ -526,84 +628,75 @@ struct App {
         glDepthFunc(GL_LEQUAL);
         glDisable(GL_CULL_FACE);
         glDisable(GL_BLEND);
-        glClearColor(0.02f, 0.02f, 0.03f, 1);
+        glClearColor(0, 0, 0, 1);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
         glUseProgram(shader.prog);
         glUniform1i(shader.uTex, 0);
 
         Mat4 vp = proj * view;
-        Mat4 roomM = Mat4::fromPose(roomToStage);
-        Vec3 lamp = roomToStage.apply(room.lampPos);
-        Vec3 scr = roomToStage.apply(room.screenLightPos);
-        glUniform3f(shader.uLightPos, lamp.x, lamp.y, lamp.z);
-        glUniform3f(shader.uLightCol, 1.5f, 1.15f, 0.75f);
-        glUniform3f(shader.uAmbient, 0.16f, 0.16f, 0.22f);
-        float glow = haveFrame ? 0.55f : 0.3f;
-        glUniform3f(shader.uScreenLight, 0.55f * glow, 0.65f * glow, 1.0f * glow);
-        glUniform3f(shader.uScreenLightPos, scr.x, scr.y, scr.z);
+        Vec3 lp = xr.head.p + Vec3(0, 0.6f, 0);
+        glUniform3f(shader.uLightPos, lp.x, lp.y, lp.z);
+        glUniform3f(shader.uLightCol, 1.2f, 1.15f, 1.1f);
+        glUniform3f(shader.uAmbient, 0.22f, 0.22f, 0.26f);
+        float glow = haveFrame ? 0.5f : 0.2f;
+        Vec3 sl = screen.center + screen.normal * 0.5f;
+        glUniform3f(shader.uScreenLight, 0.6f * glow, 0.65f * glow, 0.8f * glow);
+        glUniform3f(shader.uScreenLightPos, sl.x, sl.y, sl.z);
 
-        drawMesh(room.staticMesh, vp, roomM);
-        drawMesh(room.caseBodyMesh, vp, roomM);
-        drawMesh(room.casesMesh, vp, roomM, atlasTex);
-        drawMesh(room.marqueeQuad, vp, roomM, marqTex);
-        if (pageCount() > 1) {
-            drawMesh(room.prevQuad, vp, roomM, prevTex);
-            drawMesh(room.nextQuad, vp, roomM, nextTex);
-        }
+        if (settings.floorGrid) drawMesh(scene.grid, vp, Mat4::fromPose(home));
 
-        // TV picture
+        // Thin dark border so the screen edge reads against black even on dark scenes.
+        const Rect3& r = screen;
+        drawMesh(scene.unitQuad, vp,
+                 basisMat(r.center - r.normal * 0.004f, r.right, r.up, r.normal, r.hw * 2 + 0.03f, r.hh * 2 + 0.03f, 1),
+                 0, 1, moveScreen ? srgb(0xffc857) : srgb(0x181a20));
+        Mat4 screenM = basisMat(r.center, r.right, r.up, r.normal, r.hw * 2, r.hh * 2, 1);
         if (haveFrame) {
-            Mat4 mvp = vp * roomM;
+            Mat4 mvp = vp * screenM;
             glUniformMatrix4fv(shader.uMVP, 1, GL_FALSE, mvp.m);
-            glUniformMatrix4fv(shader.uModel, 1, GL_FALSE, roomM.m);
+            glUniformMatrix4fv(shader.uModel, 1, GL_FALSE, screenM.m);
             glUniform1i(shader.uScreenMode, 1);
             glUniform1f(shader.uScanlines, settings.scanlines ? 1.0f : 0.0f);
-            glUniform2f(shader.uUvScale, (float)emuW / kEmuTexW, (float)emuH / kEmuTexH);
+            glUniform1f(shader.uLines, (float)texH);
+            glUniform2f(shader.uUvScale, 1.0f, 1.0f);
+            glUniform4f(shader.uTint, 0, 0, 0, 0);
             glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, emuTex);
-            room.screenQuad.draw();
+            scene.unitQuad.draw();
             glUniform1i(shader.uScreenMode, 0);
         } else {
-            drawMesh(room.screenQuad, vp, roomM, idleTex);
+            drawMesh(scene.unitQuad, vp, screenM, idleTex);
         }
 
-        // Hovered case outline
-        if (hoverCase >= 0) {
-            const Rect3& r = room.cases[hoverCase].rect;
-            Mat4 m = roomM * basisMat(r.center - r.normal * 0.003f, r.right, r.up, r.normal, r.hw * 2 + 0.025f,
-                                      r.hh * 2 + 0.025f, 1);
-            drawMesh(room.unitQuad, vp, m, 0, 1, srgb(0xffc857));
-        }
-
-        // Guns, crosshairs, lasers, pointers
         for (int h = 0; h < 2; ++h) {
             const HandInput& in = xr.hands[h];
             const HandState& s = hands[h];
             if (!in.aimValid) continue;
             bool isGun = h == 1 || settings.player2Gun;
-            Mat4 gunM = Mat4::fromPose(s.aimStage);
+            Mat4 gunM = Mat4::fromPose(s.aim);
             Color pc = h == 1 ? srgb(0x5fa8ff) : srgb(0xffb347);
             if (isGun) {
-                drawMesh(room.gunMesh[h == 1 ? 0 : 1], vp, gunM);
+                drawMesh(scene.gunMesh[h == 1 ? 0 : 1], vp, gunM);
             } else {
                 Mat4 remote = gunM * basisMat({0, 0, 0.02f}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 0.035f, 0.025f, 0.11f);
-                drawMesh(room.unitBox, vp, remote, 0, 1, srgb(0x3a3a44));
+                drawMesh(scene.unitBox, vp, remote, 0, 1, srgb(0x3a3a44));
             }
-            bool showRay = s.pointing || (isGun && settings.laser && !menu.open);
+            bool moving = moveScreen && h == 1;
+            bool showRay = s.pointing || moving || (isGun && settings.laser && !active);
             if (showRay) {
-                float len = s.rayLen;
+                float len = moving ? moveDist : s.rayLen;
                 Mat4 beam = gunM * basisMat({0, 0, -len / 2}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}, 0.0025f, 0.0025f, len);
-                drawMesh(room.unitBox, vp, beam, 0, 1, s.pointing ? srgb(0xffffff) : srgb(0xff3030));
+                drawMesh(scene.unitBox, vp, beam, 0, 1,
+                         s.pointing ? srgb(0xffffff) : moving ? srgb(0xffc857) : srgb(0xff3030));
             }
-            if (isGun && settings.crosshair && s.gunOnScreen && !menu.open) {
-                const Rect3& r = room.screen;
-                Vec3 c = s.hitRoom + r.normal * 0.004f;
-                drawMesh(room.unitQuad, vp, roomM * basisMat(c, r.right, r.up, r.normal, 0.04f, 0.006f, 1), 0, 1, pc);
-                drawMesh(room.unitQuad, vp, roomM * basisMat(c, r.right, r.up, r.normal, 0.006f, 0.04f, 1), 0, 1, pc);
+            if (isGun && settings.crosshair && s.gunOnScreen && !active && !moveScreen) {
+                Vec3 c = s.hit + r.normal * 0.004f;
+                drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, 0.04f, 0.006f, 1), 0, 1, pc);
+                drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, 0.006f, 0.04f, 1), 0, 1, pc);
             }
         }
 
-        if (menu.open) drawMesh(menu.quad, vp, Mat4::identity(), menu.texture());
+        if (active) drawMesh(active->quad, vp, Mat4::identity(), active->texture());
     }
 };
 
@@ -615,7 +708,6 @@ void onAppCmd(android_app* a, int32_t cmd) {
         app->resumed = false;
         app->emu.flushSave();
         break;
-    case APP_CMD_DESTROY: break;
     default: break;
     }
 }
@@ -637,8 +729,14 @@ void android_main(android_app* a) {
     } else {
         app->initGraphics();
         app->rescan();
-        app->emu.start({app->libDir, app->biosDir, app->savesDir});
+        app->emu.start({app->libDir, app->biosDir(), app->savesDir});
         app->applyCoreOptions();
+        if (app->settings.gamesDir.empty()) {
+            app->firstRun = true;
+            app->pendingOpen = App::Pending::GamesFolder;
+        } else {
+            app->pendingOpen = App::Pending::Library;
+        }
 
         bool exit = false;
         while (!exit) {
@@ -661,7 +759,6 @@ void android_main(android_app* a) {
     }
     app->android->activity->vm->DetachCurrentThread();
     if (!a->destroyRequested) ANativeActivity_finish(a->activity);
-    // Let the glue finish its destroy handshake.
     while (!a->destroyRequested) {
         int events;
         android_poll_source* src;

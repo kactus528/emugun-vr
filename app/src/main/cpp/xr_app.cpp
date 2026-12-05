@@ -371,6 +371,7 @@ void XrApp::frame(const std::function<void(XrTime)>& update,
     XrFrameBeginInfo bi{XR_TYPE_FRAME_BEGIN_INFO};
     if (XR_FAILED(xrBeginFrame(session_, &bi))) return;
 
+    if (fs.predictedDisplayPeriod > 0) displayHz = 1e9 / (double)fs.predictedDisplayPeriod;
     syncInput(fs.predictedDisplayTime);
     update(fs.predictedDisplayTime);
 

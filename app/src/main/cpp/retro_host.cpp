@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
+#include <algorithm>
 #include <cstring>
 #include <dlfcn.h>
 #include <sys/stat.h>
@@ -69,7 +70,6 @@ static void mkdirs(const std::string& p) {
 void RetroHost::start(const Paths& p) {
     g_host = this;
     paths_ = p;
-    mkdirs(paths_.systemDir);
     mkdirs(paths_.saveDir);
     quit_ = false;
     thread_ = std::thread([this] { threadMain(); });
@@ -98,6 +98,17 @@ void RetroHost::reset() {
 void RetroHost::setPlayer2(bool enabled) {
     push(cmdMutex_, cmds_, [this, enabled] { player2_ = enabled; applyPorts(); });
 }
+void RetroHost::setSystemDir(const std::string& dir) {
+    push(cmdMutex_, cmds_, [this, dir] { paths_.systemDir = dir; });
+}
+
+void RetroHost::grantFrames(int n) {
+    if (n <= 0) return;
+    int cur = pending_.load();
+    while (!pending_.compare_exchange_weak(cur, std::min(cur + n, 2))) {
+    }
+}
+
 void RetroHost::flushSave() { push(cmdMutex_, cmds_, [this] { saveSram(); }); }
 
 void RetroHost::setOption(const std::string& key, const std::string& value) {
@@ -221,6 +232,8 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
     retro_system_av_info av{};
     c->get_system_av_info(&av);
     fps_ = av.timing.fps > 1 ? av.timing.fps : 60.0;
+    resPhase_ = 0;
+    resPrev_[0] = resPrev_[1] = 0;
     int rate = av.timing.sample_rate > 1000 ? (int)(av.timing.sample_rate + 0.5) : 44100;
     if (!audio_.running() || audio_.sampleRate() != rate) audio_.start(rate);
 
@@ -299,7 +312,6 @@ void RetroHost::loadSram() {
 
 void RetroHost::threadMain() {
     using clock = std::chrono::steady_clock;
-    auto nextFrame = clock::now();
     auto lastSave = clock::now();
     while (!quit_) {
         std::deque<std::function<void()>> todo;
@@ -310,30 +322,17 @@ void RetroHost::threadMain() {
         for (auto& f : todo) f();
 
         if (!loaded_ || paused_) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(5));
-            nextFrame = clock::now();
+            pending_ = 0;
+            std::this_thread::sleep_for(std::chrono::milliseconds(4));
             continue;
         }
-
         if (audio_.disconnected.exchange(false)) audio_.start(audio_.sampleRate());
 
-        // Pace by the audio clock when audio runs (keeps sound clean), else by wall time.
-        if (audio_.running()) {
-            size_t target = (size_t)(audio_.sampleRate() / fps_ * 2.5);
-            if (audio_.queuedFrames() > target) {
-                std::this_thread::sleep_for(std::chrono::microseconds(500));
-                continue;
-            }
-        } else {
-            auto now = clock::now();
-            if (now < nextFrame) {
-                std::this_thread::sleep_for(nextFrame - now);
-                continue;
-            }
-            nextFrame += std::chrono::microseconds((long long)(1e6 / fps_));
-            if (clock::now() - nextFrame > std::chrono::milliseconds(100)) nextFrame = clock::now();
+        if (pending_.load() <= 0) {
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+            continue;
         }
-
+        pending_.fetch_sub(1);
         core_->run();
 
         if (clock::now() - lastSave > std::chrono::seconds(30)) {
@@ -469,14 +468,38 @@ bool RetroHost::fetchFrame(uint64_t& lastSeq, const std::function<void(const uin
     return true;
 }
 
-size_t RetroHost::audioBatch(const int16_t* data, size_t frames) {
-    if (audio_.running()) audio_.write(data, frames);
+// Emulation is locked to the display, which runs a hair off the game's exact rate,
+// so audio is resampled very slightly (at most 0.5%) to keep the buffer level steady.
+size_t RetroHost::audioBatch(const int16_t* in, size_t frames) {
+    if (!audio_.running() || !frames) return frames;
+    double target = audio_.sampleRate() * 0.07;
+    double fill = (double)audio_.queuedFrames();
+    double err = std::max(-1.0, std::min(1.0, (target - fill) / target));
+    double ratio = 1.0 + err * 0.005;  // >1 = produce more samples
+    double step = 1.0 / ratio;
+    resOut_.clear();
+    double pos = resPhase_;
+    const double n = (double)frames;
+    while (pos < n) {
+        size_t i = (size_t)pos;
+        double fr = pos - (double)i;
+        // x(0) = previous batch's last frame, x(k>=1) = in[k-1]
+        const int16_t* a = i == 0 ? resPrev_ : &in[(i - 1) * 2];
+        const int16_t* b = &in[i * 2];
+        resOut_.push_back((int16_t)(a[0] + (b[0] - a[0]) * fr));
+        resOut_.push_back((int16_t)(a[1] + (b[1] - a[1]) * fr));
+        pos += step;
+    }
+    resPhase_ = pos - n;
+    resPrev_[0] = in[(frames - 1) * 2];
+    resPrev_[1] = in[(frames - 1) * 2 + 1];
+    audio_.write(resOut_.data(), resOut_.size() / 2);
     return frames;
 }
 
 void RetroHost::audioSample(int16_t l, int16_t r) {
     int16_t s[2] = {l, r};
-    if (audio_.running()) audio_.write(s, 1);
+    audioBatch(s, 1);
 }
 
 void RetroHost::submitInput(const InputFrame& f) {

@@ -1,28 +1,25 @@
 # EmuGun VR
 
-Play light gun games from emulated consoles on a Meta Quest 2 (or newer). You stand in a retro bedroom in front of a CRT TV, pick a game off the shelf, and shoot with your Touch controller as the gun.
+Play light gun games from emulated consoles on a Meta Quest 2 (or newer). The game plays on a big screen floating in the dark, which you can move and resize. Your Touch controller is the gun.
 
 Version 1 supports PlayStation GunCon games such as Time Crisis, Point Blank and Elemental Gearbolt. It uses the PCSX ReARMed libretro core.
 
 ## Install
 
 1. Download `EmuGunVR.apk` from the latest [Release](../../releases).
-2. Sideload it with SideQuest, or run `adb install -r EmuGunVR.apk`.
-3. On the Quest, open **Library → Unknown Sources → EmuGun VR**. Run it once so it creates its folders.
+2. Sideload it with SideQuest, or run `adb install -r EmuGunVR.apk`. If an older build is installed, uninstall it first.
+3. On the Quest, open **Library → Unknown Sources → EmuGun VR**.
 
-## Add your games and BIOS
+## First launch: pick your folders
 
 Use your own dumps of games and BIOS. Nothing is bundled with the app.
 
-In SideQuest's file browser (or with `adb push`), copy them to these folders:
+1. Allow storage access when the Quest asks. (If you miss the prompt, go to Quest **Settings → Apps → EmuGun VR → Permissions**.)
+2. Browse to your **games** folder and choose **USE THIS FOLDER**. Supported formats are `.cue`+`.bin`, `.chd`, `.pbp` and `.m3u`, and subfolders are scanned too.
+3. Browse to your **BIOS** folder (for example one holding `scph5501.bin`), or choose **Skip** to use the built-in HLE BIOS.
+4. Pick a game from the list.
 
-| What | Folder on the Quest |
-|---|---|
-| Games (`.cue`+`.bin`, `.chd`, `.pbp`, `.m3u`) | `Android/data/com.kactus528.emugunvr/files/games/` |
-| PS1 BIOS (e.g. `scph5501.bin`) | `Android/data/com.kactus528.emugunvr/files/bios/` |
-| Memory cards (created automatically) | `Android/data/com.kactus528.emugunvr/files/saves/` |
-
-After copying, open the menu and choose **Rescan games folder**. You can also restart the app. If there's no BIOS, the core uses its built-in HLE BIOS. Most games run with it, but a real BIOS is more compatible.
+You can change either folder later in the menu.
 
 ## Controls
 
@@ -31,23 +28,34 @@ After copying, open the menu and choose **Rescan games folder**. You can also re
 | Shoot | Right trigger |
 | Reload | Shoot off-screen, or squeeze the right grip |
 | GunCon A / B | A / B buttons |
-| Pick a game | Point at a case on the shelf (to your left) and squeeze grip |
-| Shelf pages | Point at the ◀ ▶ plaques above the shelf |
-| Menu | Left controller **Menu** button |
+| Menu (and close any panel) | Left controller **Menu** button |
+| Choose a game | Menu → **Choose game** |
 | Player 2 gun | Turn on **2nd gun (left hand)** in the menu. Trigger / X / Y on the left controller |
 
 **Time Crisis-style cover.** Turn on **Duck to take cover** in the menu. When you duck, the app presses the cover button. Stand normally and choose **Set standing height** first. If the game does the opposite of what you expect, change **Ducking presses it**.
 
-**Aiming.** Use **Gun angle** to change how the barrel points relative to your controller. If a game's shots land off target even after its own calibration screen, adjust **Aim trim X / Y**.
+**Aiming.** Use **Gun angle** to change how the barrel points relative to your controller. If shots land off target even after the game's own calibration screen, adjust **Aim trim X / Y**.
+
+## The screen
+
+- **Screen distance / size / height** adjust it in steps.
+- **Move screen** grabs the screen with the right-hand pointer. While moving it:
+  - point where you want it,
+  - push the right stick to move it nearer or farther,
+  - push the left stick to resize it,
+  - pull the trigger to drop it.
+- **Recenter** puts the screen back in front of you.
+- **Smooth picture** (on by default) keeps the picture from shimmering at a distance. Turn it off for sharp, blocky pixels.
+- **Scanlines** are off by default. When on, they fade out automatically if they're too fine to see, so they don't shimmer.
+- **Refresh rate: Auto** uses 120 Hz when the headset supports it. Games run at 60 frames per second, so at 120 Hz every game frame is shown exactly twice, which removes judder. Emulation is timed to the display.
 
 ## Comfort
 
-The room never moves or rotates by itself. Movement is off by default.
+Nothing moves or rotates by itself. Movement is off by default.
 
 - **Stick movement** (left stick) has an adjustable speed.
 - **Snap turn** (right stick) can be off, 30° or 45°.
-- **Recenter room here** puts the TV in front of wherever you're standing.
-- **TV distance** and **TV size** bring the screen to you, so you don't have to walk to it.
+- **Floor grid** is optional and helps if pure black feels floaty.
 
 ## Building
 
@@ -68,10 +76,12 @@ All libretro cores receive light gun input the same way, so a new system needs t
 
 | File | What it does |
 |---|---|
-| `main.cpp` | App loop, gun aiming, shelf, menu wiring, rendering |
+| `main.cpp` | App loop, gun aiming, screen placement, panels, rendering |
+| `panel.*` | World-locked list panels (menu, game list, folder picker) |
+| `storage.*` | Storage permission and folder listing |
 | `xr_app.*` | OpenXR session, swapchains, controller input |
 | `retro_host.*` | libretro frontend on its own thread, with audio pacing |
-| `room.*` | Room geometry, TV, shelf and gun models |
+| `scene.*` | Gun models, primitives, floor grid |
 | `input_frame.h` | Per-frame gun input. This is where online play would hook in |
 
 ## Licenses

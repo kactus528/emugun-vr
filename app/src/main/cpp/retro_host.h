@@ -32,6 +32,12 @@ public:
     void setOption(const std::string& key, const std::string& value);
     void flushSave();
     void setPaused(bool p) { paused_ = p; }
+    void setSystemDir(const std::string& dir);
+
+    // Display-locked pacing: the render loop grants emulated frames as display frames
+    // go by, so at 120 Hz every game frame is shown exactly twice (no judder/flicker).
+    void grantFrames(int n);
+    double fps() const { return fps_.load(); }
 
     // Render thread: latest input. Button presses are latched so a quick tap
     // between two emulated frames is never lost.
@@ -77,7 +83,11 @@ private:
     GameEntry game_;
     bool player2_ = false;
     std::vector<uint8_t> romData_;
-    double fps_ = 60.0;
+    std::atomic<double> fps_{60.0};
+    std::atomic<int> pending_{0};
+    double resPhase_ = 0;
+    int16_t resPrev_[2] = {0, 0};
+    std::vector<int16_t> resOut_;
     int pixelFormat_ = 0;  // RETRO_PIXEL_FORMAT_*
 
     // Options: defaults from SET_VARIABLES, overridden by setOption.

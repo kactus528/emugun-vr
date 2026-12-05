@@ -2,49 +2,63 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 void Settings::load(const std::string& path) {
     FILE* f = std::fopen(path.c_str(), "r");
     if (!f) return;
-    char line[256];
+    char line[1024];
     while (std::fgets(line, sizeof(line), f)) {
+        size_t len = std::strlen(line);
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
         char* eq = std::strchr(line, '=');
         if (!eq) continue;
         *eq = 0;
-        const char* k = line;
-        const char* v = eq + 1;
-        int i = std::atoi(v);
-        float fl = (float)std::atof(v);
-        if (!std::strcmp(k, "player2Gun")) player2Gun = i;
-        else if (!std::strcmp(k, "crosshair")) crosshair = i;
-        else if (!std::strcmp(k, "laser")) laser = i;
-        else if (!std::strcmp(k, "gunAngleDeg")) gunAngleDeg = i;
-        else if (!std::strcmp(k, "gunconAdjustX")) gunconAdjustX = i;
-        else if (!std::strcmp(k, "gunconAdjustY")) gunconAdjustY = i;
-        else if (!std::strcmp(k, "physicalDuck")) physicalDuck = i;
-        else if (!std::strcmp(k, "duckDepthCm")) duckDepthCm = i;
-        else if (!std::strcmp(k, "coverButton")) coverButton = i;
-        else if (!std::strcmp(k, "coverHoldToHide")) coverHoldToHide = i;
-        else if (!std::strcmp(k, "tvDistance")) tvDistance = fl;
-        else if (!std::strcmp(k, "tvSize")) tvSize = i;
-        else if (!std::strcmp(k, "scanlines")) scanlines = i;
-        else if (!std::strcmp(k, "refreshRate")) refreshRate = i;
-        else if (!std::strcmp(k, "stickMove")) stickMove = i;
-        else if (!std::strcmp(k, "moveSpeed")) moveSpeed = fl;
-        else if (!std::strcmp(k, "snapTurnDeg")) snapTurnDeg = i;
+        const std::string k = line, v = eq + 1;
+        int i = std::atoi(v.c_str());
+        float fl = (float)std::atof(v.c_str());
+        if (k == "gamesDir") gamesDir = v;
+        else if (k == "biosDir") biosDir = v;
+        else if (k == "player2Gun") player2Gun = i;
+        else if (k == "crosshair") crosshair = i;
+        else if (k == "laser") laser = i;
+        else if (k == "gunAngleDeg") gunAngleDeg = i;
+        else if (k == "gunconAdjustX") gunconAdjustX = i;
+        else if (k == "gunconAdjustY") gunconAdjustY = i;
+        else if (k == "physicalDuck") physicalDuck = i;
+        else if (k == "duckDepthCm") duckDepthCm = i;
+        else if (k == "coverButton") coverButton = i;
+        else if (k == "coverHoldToHide") coverHoldToHide = i;
+        else if (k == "screenX") screenX = fl;
+        else if (k == "screenY") screenY = fl;
+        else if (k == "screenZ") screenZ = fl;
+        else if (k == "screenYaw") screenYaw = fl;
+        else if (k == "screenWidth") screenWidth = fl;
+        else if (k == "scanlines2") scanlines = i;
+        else if (k == "smoothPicture") smoothPicture = i;
+        else if (k == "floorGrid") floorGrid = i;
+        else if (k == "refreshRate2") refreshRate = i;
+        else if (k == "stickMove") stickMove = i;
+        else if (k == "moveSpeed") moveSpeed = fl;
+        else if (k == "snapTurnDeg") snapTurnDeg = i;
     }
     std::fclose(f);
 }
 
 void Settings::save(const std::string& path) const {
-    FILE* f = std::fopen(path.c_str(), "w");
+    std::string tmp = path + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) return;
+    std::fprintf(f, "gamesDir=%s\nbiosDir=%s\n", gamesDir.c_str(), biosDir.c_str());
     std::fprintf(f, "player2Gun=%d\ncrosshair=%d\nlaser=%d\ngunAngleDeg=%d\n", player2Gun, crosshair, laser, gunAngleDeg);
     std::fprintf(f, "gunconAdjustX=%d\ngunconAdjustY=%d\n", gunconAdjustX, gunconAdjustY);
     std::fprintf(f, "physicalDuck=%d\nduckDepthCm=%d\ncoverButton=%d\ncoverHoldToHide=%d\n", physicalDuck,
                  duckDepthCm, coverButton, coverHoldToHide);
-    std::fprintf(f, "tvDistance=%.2f\ntvSize=%d\nscanlines=%d\nrefreshRate=%d\n", tvDistance, tvSize, scanlines,
-                 refreshRate);
+    std::fprintf(f, "screenX=%.3f\nscreenY=%.3f\nscreenZ=%.3f\nscreenYaw=%.2f\nscreenWidth=%.2f\n", screenX, screenY,
+                 screenZ, screenYaw, screenWidth);
+    std::fprintf(f, "scanlines2=%d\nsmoothPicture=%d\nfloorGrid=%d\nrefreshRate2=%d\n", scanlines, smoothPicture,
+                 floorGrid, refreshRate);
     std::fprintf(f, "stickMove=%d\nmoveSpeed=%.2f\nsnapTurnDeg=%d\n", stickMove, moveSpeed, snapTurnDeg);
     std::fclose(f);
+    std::rename(tmp.c_str(), path.c_str());
 }

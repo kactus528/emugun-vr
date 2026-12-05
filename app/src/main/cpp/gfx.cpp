@@ -177,6 +177,7 @@ uniform sampler2D uTex;
 uniform int uUseTex;       // 0 none, 1 multiply
 uniform int uScreenMode;   // 1 = emulator frame (BGRX bytes)
 uniform float uScanlines;  // 0..1 strength
+uniform float uLines;      // emulator picture height in lines
 uniform vec2 uUvScale;
 uniform vec4 uTint;        // rgb add, a = mix to tint
 uniform vec3 uLightPos;
@@ -191,8 +192,13 @@ void main() {
     if (uScreenMode == 1) {
         vec2 uv = vUv * uUvScale;
         vec3 c = texture(uTex, uv).bgr;
-        float line = 0.5 + 0.5 * cos(vUv.y * 240.0 * 6.2831853);
-        c *= 1.0 - uScanlines * 0.35 * line;
+        if (uScanlines > 0.0) {
+            // Fade the lines out when they get too small to resolve, so they never shimmer.
+            float y = vUv.y * uLines;
+            float aa = clamp(1.6 - fwidth(y) * 2.2, 0.0, 1.0);
+            float line = 0.5 + 0.5 * cos(y * 6.2831853);
+            c *= 1.0 - uScanlines * 0.3 * line * aa;
+        }
         fragColor = vec4(c, 1.0);
         return;
     }
@@ -233,6 +239,7 @@ bool Shader::build() {
     uAmbient = glGetUniformLocation(prog, "uAmbient");
     uScreenMode = glGetUniformLocation(prog, "uScreenMode");
     uScanlines = glGetUniformLocation(prog, "uScanlines");
+    uLines = glGetUniformLocation(prog, "uLines");
     uUvScale = glGetUniformLocation(prog, "uUvScale");
     uScreenLight = glGetUniformLocation(prog, "uScreenLight");
     uScreenLightPos = glGetUniformLocation(prog, "uScreenLightPos");

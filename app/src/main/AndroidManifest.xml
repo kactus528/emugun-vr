@@ -7,6 +7,9 @@
 
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
+    <!-- Read games / BIOS from any folder the player picks. -->
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
     <!-- Reserved for online two-player later. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
@@ -23,6 +26,7 @@
     <application
         android:label="EmuGun VR"
         android:hasCode="false"
+        android:requestLegacyExternalStorage="true"
         android:allowBackup="false">
 
         <meta-data android:name="com.oculus.supportedDevices" android:value="quest2|questpro|quest3|quest3s" />

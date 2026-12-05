@@ -44,6 +44,7 @@ public:
                const std::function<void(int eye, const Mat4& proj, const Mat4& view, const Vec3& eyePos)>& render);
 
     HandInput hands[2];  // 0 = left, 1 = right
+    double displayHz = 72.0;  // from the runtime's predicted display period
     Pose head;
     bool headValid = false;
 

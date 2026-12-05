@@ -12,9 +12,9 @@ android {
     defaultConfig {
         applicationId "com.kactus528.emugunvr"
         minSdk 29
-        // Quest OS works best with a modest target SDK; this also keeps
-        // /sdcard/Android/data/<pkg>/files reachable from SideQuest.
-        targetSdk 32
+        // targetSdk 29 + requestLegacyExternalStorage lets the app read game and
+        // BIOS folders anywhere on the headset storage after one permission prompt.
+        targetSdk 29
         versionCode buildNumber
         versionName "0.1.${buildNumber}"
 
