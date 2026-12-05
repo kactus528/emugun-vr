@@ -39,9 +39,9 @@ You can change either folder later in the menu.
 
 **Aiming.** Use **Gun angle** to change how the barrel points relative to your controller.
 
-If shots drift off target toward the edges, run **Calibrate aim (2 points)** from the menu during a game (its gun calibration screen is ideal):
-1. Two yellow markers appear on the screen, one after the other.
-2. For each one, shoot at it. Adjust and shoot again until the *game's* hit mark (bullet hole, X, spark) lands on the marker, then press the **left trigger** to accept that last shot.
+If shots drift off target toward the edges, run **Calibrate aim (2 points)** from the menu during a game. A gun calibration screen that marks where each shot lands is ideal. For each of the two yellow markers:
+1. Aim at the centre of the marker and shoot once (right trigger).
+2. Point at where the *game's* hit mark (X, bullet hole, spark) appeared, and press the **left trigger**.
 
 The correction is saved separately for HD and Classic. **Aim trim X / Y** are fine nudges on top of it.
 
