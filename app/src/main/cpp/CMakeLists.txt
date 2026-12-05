@@ -22,6 +22,7 @@ add_library(emugunvr SHARED
     panel.cpp
     library.cpp
     storage.cpp
+    net.cpp
     settings.cpp)
 
 target_include_directories(emugunvr PRIVATE
