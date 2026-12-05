@@ -626,7 +626,6 @@ struct App {
         calPS_V.push_back(sentV);
         calPG_U.push_back(calRawU);
         calPG_V.push_back(calRawV);
-        calHaveShot = false;
         calKey.clear();
         xr.haptic(0, 0.4f, 0.05f);
 
@@ -675,21 +674,22 @@ struct App {
     }
 
     void updateCalibrationText() {
-        std::string key = std::to_string(calStep) + (calHaveShot ? "b" : "a") + std::to_string(calPS_U.size());
+        std::string key = std::to_string(calStep) + std::to_string(calPS_U.size());
         if (key == calKey) return;
         calKey = key;
         if (!calTex) calTex = makeTexture(1024, 96, true, true);
         Canvas c(1024, 96);
         c.clear(0x10131c);
         c.frameRect(0, 0, 1024, 96, 3, 0xffc857);
-        std::string a = "AIM CALIBRATION - " + std::to_string(calPS_U.size()) + " shot" +
+        std::string a = "AIM CALIBRATION - " + std::to_string(calPS_U.size()) + " point" +
                         (calPS_U.size() == 1 ? "" : "s") + " marked";
-        std::string b = calHaveShot ? "Point the LEFT controller at the game's mark for that shot, press LEFT trigger."
-                                    : "Play as normal. After a shot, mark where the game put it with the left controller.";
-        std::string d = "Mark shots far apart, e.g. top-left and bottom-right.   Left Menu button cancels.";
+        std::string b = "Hold the right gun still. Point the LEFT controller at the game's cursor (or the mark";
+        std::string b2 = "your last shot left) and press the LEFT trigger. The right gun is never used here.";
+        std::string d = "Do this at spots far apart, e.g. top-left and bottom-right.   Left Menu cancels.";
         c.text((1024 - Canvas::textWidth(a, 2)) / 2, 12, a, 2, 0xffc857);
-        c.text((1024 - Canvas::textWidth(b, 1) * 3 / 2) / 2, 44, b, 1, 0xffffff);
-        c.text((1024 - Canvas::textWidth(d, 1)) / 2, 66, d, 1, 0xffffff);
+        c.text((1024 - Canvas::textWidth(b, 1)) / 2, 40, b, 1, 0xffffff);
+        c.text((1024 - Canvas::textWidth(b2, 1)) / 2, 56, b2, 1, 0xffffff);
+        c.text((1024 - Canvas::textWidth(d, 1)) / 2, 76, d, 1, 0xc0c8d8);
         uploadTextureRGBA(calTex, 1024, 96, c.px.data());
     }
 
@@ -917,7 +917,7 @@ struct App {
                 // Calibration step 2: the left controller points at the game's hit mark,
                 // so the right gun never has to move or fire again.
                 float t, u, v;
-                if (calHaveShot && screen.hit(o, d, t, u, v)) {
+                if (screen.hit(o, d, t, u, v)) {
                     calRawValid = true;
                     calRawU = u;
                     calRawV = v;
@@ -941,11 +941,10 @@ struct App {
                 // Pointing at the screen must never read as off-screen, even after calibration.
                 g.x = (int16_t)(std::clamp(su, -0.97f, 0.97f) * 32767.0f);
                 g.y = (int16_t)(std::clamp(-sv, -0.97f, 0.97f) * 32767.0f);
-                if (calStep && h == 1 && s.trigEdge) {
-                    calHaveShot = true;  // what we sent for the latest shot
+                if (calStep && h == 1) {
+                    calHaveShot = true;  // right gun is on the screen: remember what we're sending now
                     calShotU = su;
                     calShotV = sv;
-                    calKey.clear();
                 }
             } else {
                 g.offscreen = true;
@@ -957,9 +956,10 @@ struct App {
             if (s.trigEdge && emu.running()) xr.haptic(h, 0.55f, 0.04f);
         }
 
-        // Left trigger: "the game's hit mark is where I'm pointing now".
+        // Left trigger: "the game's cursor/mark for where the right gun is aimed is here".
         if (calStep && hands[0].trigEdge && calHaveShot && calRawValid) calibrationConfirm(calShotU, calShotV);
         calRawValid = false;
+        calHaveShot = false;  // refreshed every frame while the right gun points at the screen
 
         if (settings.physicalDuck && emu.running() && xr.headValid) {
             bool ducking = xr.head.p.y < standingHeight - settings.duckDepthCm / 100.0f;
