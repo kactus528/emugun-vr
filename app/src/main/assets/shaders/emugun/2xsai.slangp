@@ -1,0 +1,6 @@
+# EmuGun VR preset: 2xSaI on its own (the app does its own final scaling).
+shaders = 1
+shader0 = ../slang/eagle/2xsai.slang
+filter_linear0 = false
+scale_type0 = source
+scale0 = 2.0

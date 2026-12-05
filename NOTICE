@@ -1,0 +1,57 @@
+EmuGun VR
+Copyright (C) 2026 EmuGun VR contributors
+
+EmuGun VR is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License as published by the Free Software Foundation, either version 3 of
+the License, or (at your option) any later version. See LICENSE for the full text.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+-------------------------------------------------------------------------------------------
+Third-party code and data included in this repository
+-------------------------------------------------------------------------------------------
+
+app/src/main/cpp/third_party/libretro.h
+    The libretro API header. Copyright (C) 2010-2020 The RetroArch team. MIT license.
+
+app/src/main/cpp/third_party/font8x8_basic.h
+    8x8 bitmap font by Daniel Hepper, based on work by Marcel Sondaar. Public domain.
+
+app/src/main/assets/shaders/
+    Picture filters taken from the libretro shader collections
+    (https://github.com/libretro/glsl-shaders and https://github.com/libretro/slang-shaders).
+    Every file keeps its original copyright and license header.
+
+    xbr/xbr-lv2, xbr/super-xbr (passes 0-2)    Hyllian                       MIT
+    xbr/super-xbr/custom-jinc2-sharper        Hyllian                       GPL-2.0-or-later
+    xbrz/xbrz-freescale                       Hyllian; xBRZ by Zenju        MIT + GPL-3.0
+    hqx/ (HQ2x, HQ3x, HQ4x and lookup tables) Maxim Stepin, Cameron Zemek    LGPL-2.1-or-later
+    scalenx/scale2x, scalenx/scale3x          Andrea Mazzoleni              GPL
+    scalenx/epx                               (libretro port of EPX)        GPL
+    scalenx/mmpx                              Morgan McGuire, Mara Gagiu    MIT
+    eagle/super-eagle, slang/eagle/2xsai,
+    slang/eagle/super-2xsai                   Derek Liauw Kie Fa, DOSBox Team GPL
+    sabr/sabr-v3.0                            Joshua Street                 GPL-2.0-or-later
+    ddt/ddt                                   Hyllian                       MIT
+    omniscale/omniscale                       Lior Halphon                  MIT
+    scalefx/                                  Sp00kyFox                     MIT
+    anti-aliasing/reverse-aa                  Christoph Feck; Hyllian       BSD-2-Clause / MIT
+    denoisers/fast-bilateral                  Hyllian                       MIT
+    slang/anime4k/                            bloc97                        MIT
+    stock.glsl                                libretro                      public domain
+
+    Changes made for EmuGun VR (marked in the files):
+    - xbr/shaders/xbr-lv2.glsl: the delta vectors are declared const (required by GLSL ES).
+    - slang/anime4k/*.slang: integer literals in float maths written as floats (GLSL ES).
+    - hqx/resources/*.png.rgba: the hq2x/hq3x/hq4x lookup PNGs decoded to raw RGBA
+      (8-byte header: little-endian width, height).
+    - emugun/: presets written for EmuGun VR (Scale4x, 2xSaI, Super 2xSaI, Anime4K), and
+      eagle.glsl, an Eagle implementation written for EmuGun VR (GPL-3.0-or-later).
+
+Emulator cores (downloaded by the build from https://buildbot.libretro.com and loaded at
+runtime as separate libraries; each core's source is linked):
+    PCSX ReARMed      GPL-2.0   https://github.com/libretro/pcsx_rearmed
+    SwanStation       GPL-3.0   https://github.com/libretro/swanstation
+    Genesis Plus GX   non-commercial license   https://github.com/libretro/Genesis-Plus-GX
+    FCEUmm            GPL-2.0   https://github.com/libretro/libretro-fceumm

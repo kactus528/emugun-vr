@@ -23,6 +23,8 @@ add_library(emugunvr SHARED
     library.cpp
     storage.cpp
     net.cpp
+    upscale.cpp
+    shader_preset.cpp
     settings.cpp)
 
 target_include_directories(emugunvr PRIVATE

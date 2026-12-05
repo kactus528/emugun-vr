@@ -89,7 +89,8 @@ The correction is saved separately for HD and Classic. **Aim trim X / Y** are fi
 | **Texture smoothing** (HD) | Off, Bilinear, JINC2 or xBR, applied to the game's textures as they're drawn. |
 | **True color** | Removes the PS1's dithering pattern and colour banding. |
 | **Anti-aliasing** (HD) | 2× or 4× MSAA for smoother polygon edges. |
-| **Screen filter** | **Smooth**; **Sharp pixels** (crisp but anti-aliased); **Sharpen**; **CRT** (phosphor mask + scanlines). |
+| **Upscaler** | Redraws the console's native picture at a higher resolution with a classic pixel-art filter: xBR, xBRZ, Super xBR, HQ2x, HQ3x, HQ4x, Scale2x, Scale3x, Scale4x, AdvMAME2x, EPX, Eagle, Super Eagle, 2xSaI, Super 2xSaI, MMPX, SABR, DDT, OmniScale, ScaleFX, ScaleFX Hybrid, Reverse AA, Fast Bilateral or Anime4K. These are the original RetroArch shaders. They work on the native picture, so on the HD renderer they need Resolution 1×. |
+| **Screen filter** | **Smooth**; **Sharp pixels** (crisp but anti-aliased); **Sharpen**; **CRT** (phosphor mask + scanlines). Applied after the upscaler. |
 
 - **Refresh rate: Auto** uses 120 Hz when the headset supports it. Games run at 60 frames per second, so at 120 Hz every game frame is shown exactly twice, which removes judder. Emulation is timed to the display.
 
@@ -142,10 +143,13 @@ All libretro cores receive light gun input the same way, so a new system needs t
 | `xr_app.*` | OpenXR session, swapchains, controller input |
 | `retro_host.*` | libretro frontend on its own thread, with audio pacing |
 | `scene.*` | Gun models, primitives, floor grid |
+| `upscale.*` | The Upscaler list and the step that feeds the game picture to it |
+| `shader_preset.*` | Runs RetroArch `.glslp`/`.slangp` shader presets on GLES3 (`assets/shaders`) |
 | `input_frame.h` | Per-frame gun input. This is where online play would hook in |
 
 ## Licenses
 
-- `third_party/libretro.h`: MIT (the RetroArch team).
-- `third_party/font8x8_basic.h`: public domain.
-- PCSX ReARMed is GPLv2. It ships as a separate `.so` that the app loads at runtime, and its source is at <https://github.com/libretro/pcsx_rearmed>.
+EmuGun VR is free software under the GNU General Public License, version 3 or later (see `LICENSE`).
+`NOTICE` lists the third-party code in this repository: the libretro API header (MIT), the 8x8 font (public domain) and the upscaler shaders from the libretro shader collections, each under its own license (MIT, BSD, LGPL or GPL), with the original headers kept.
+
+The emulator cores are downloaded by the build from the libretro buildbot and loaded at runtime as separate libraries. Their source code: [PCSX ReARMed](https://github.com/libretro/pcsx_rearmed), [SwanStation](https://github.com/libretro/swanstation), [Genesis Plus GX](https://github.com/libretro/Genesis-Plus-GX), [FCEUmm](https://github.com/libretro/libretro-fceumm).

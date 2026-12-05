@@ -9,10 +9,12 @@
 #include "net.h"
 #include "storage.h"
 #include "text.h"
+#include "upscale.h"
 #include "xr_app.h"
 
 #include <GLES2/gl2ext.h>
 #include <android/native_activity.h>
+#include <android/asset_manager.h>
 #include <android_native_app_glue.h>
 #include <algorithm>
 #include <cmath>
@@ -86,6 +88,9 @@ struct App {
     int texW = 0, texH = 0, swW = 0, swH = 0;
     bool haveFrame = false, anisotropy = false;
     bool frameHw = false;      // current picture came from the HD (GPU) renderer
+    UpscalePipeline upscale;
+    bool upscaled = false;     // picture went through a pixel-art upscaler this frame
+    int baseW = 0, baseH = 0;  // picture size before upscaling
     GLuint hwTex = 0;          // owned by the emulator thread
     int lastGame = -1;
     uint64_t emuSeq = 0;
@@ -123,6 +128,16 @@ struct App {
         appBiosDir = baseDir + "/bios";
         savesDir = baseDir + "/saves";
         settingsPath = baseDir + "/settings.cfg";
+        AAssetManager* am = android->activity->assetManager;
+        upscale.setReader([am](const std::string& path, std::string& data) {
+            AAsset* a = AAssetManager_open(am, path.c_str(), AASSET_MODE_BUFFER);
+            if (!a) return false;
+            const void* buf = AAsset_getBuffer(a);
+            off_t len = AAsset_getLength(a);
+            if (buf) data.assign((const char*)buf, (size_t)len);
+            AAsset_close(a);
+            return buf != nullptr;
+        });
         marksPath = baseDir + "/gun_games.txt";
         cachePath = baseDir + "/scan_cache.txt";
         for (auto& d : {baseDir, appGamesDir, appBiosDir, savesDir}) mkdir(d.c_str(), 0775);
@@ -670,6 +685,18 @@ struct App {
                  applyCoreOptions();
                  saveSettings();
              }},
+            {"Upscaler", [this] {
+                 std::string n = upscalerName(settings.upscaler);
+                 if (upscale.failed(settings.upscaler)) n += " (failed)";
+                 else if (settings.upscaler && haveFrame && !upscalerApplies()) n += " (needs 1x)";
+                 return n;
+             },
+             [this](int d) {
+                 int n = upscalerCount();
+                 settings.upscaler = (settings.upscaler + d + n) % n;
+                 saveSettings();
+                 runUpscaler();
+             }},
             {"Screen filter", [&S] {
                  const char* n[] = {"Smooth", "Sharp pixels", "Sharpen", "CRT"};
                  return std::string(n[std::clamp(S.screenFilter, 0, 3)]);
@@ -916,10 +943,11 @@ struct App {
                 glDeleteSync(f.fence);
             }
             hwTex = f.tex;
-            texW = f.w;
-            texH = f.h;
+            texW = baseW = f.w;
+            texH = baseH = f.h;
             frameHw = true;
             haveFrame = true;
+            runUpscaler();
             return;
         }
         frameHw = false;
@@ -939,14 +967,27 @@ struct App {
         glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, f.w, f.h, GL_RGBA, GL_UNSIGNED_BYTE, f.px);
         // Mipmaps stop the picture shimmering when the screen is far away or seen at an angle.
         glGenerateMipmap(GL_TEXTURE_2D);
-        texW = f.w;
-        texH = f.h;
+        texW = baseW = f.w;
+        texH = baseH = f.h;
         haveFrame = true;
+        runUpscaler();
+    }
+
+    // Upscalers work on the console's native picture (not HD renders above 1x or 480-line modes).
+    bool upscalerApplies() const {
+        return settings.upscaler != 0 && baseH > 0 && baseH <= 300 && (!frameHw || settings.resScale == 1);
+    }
+    void runUpscaler() {
+        upscaled = false;
+        if (!upscalerApplies()) return;
+        GLuint src = frameHw ? hwTex : emuTex;
+        // Software frames: sRGB texture holding BGRX bytes. HD frames: RGBA8 holding sRGB values.
+        upscaled = upscale.run(settings.upscaler, src, baseW, baseH, !frameHw, !frameHw);
     }
 
     // Sampling state is set on whichever texture is about to be drawn.
     void bindPicture() {
-        GLuint t = frameHw ? hwTex : emuTex;
+        GLuint t = upscaled ? upscale.output() : frameHw ? hwTex : emuTex;
         glActiveTexture(GL_TEXTURE0);
         glBindTexture(GL_TEXTURE_2D, t);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
@@ -958,6 +999,7 @@ struct App {
 
     // How many texels make one original console pixel, so filters work at console scale.
     float pictureScale() const {
+        if (upscaled) return upscale.scale();
         float s = 1;
         if (frameHw) s = (float)std::clamp(settings.resScale, 1, 5);
         else if (texH > 300 && settings.resScale >= 2) s = 2;
@@ -1226,13 +1268,14 @@ struct App {
             glUniformMatrix4fv(shader.uMVP, 1, GL_FALSE, mvp.m);
             glUniformMatrix4fv(shader.uModel, 1, GL_FALSE, screenM.m);
             float scale = pictureScale();
-            float lines = texH / scale;
+            float lines = (upscaled ? upscale.outH() : texH) / scale;
             if (lines > 300) lines *= 0.5f;  // interlaced 480-line modes: keep 240-line scanlines
             glUniform1i(shader.uScreenMode, 1);
-            glUniform1i(shader.uSwizzle, frameHw ? 0 : 1);
-            glUniform1i(shader.uDecode, frameHw ? 1 : 0);
+            glUniform1i(shader.uSwizzle, (frameHw || upscaled) ? 0 : 1);
+            glUniform1i(shader.uDecode, (frameHw || upscaled) ? 1 : 0);
             glUniform1i(shader.uFilter, std::clamp(settings.screenFilter, 0, 3));
-            glUniform2f(shader.uTexSize, (float)texW, (float)texH);
+            int tw = upscaled ? upscale.outW() : texW, th = upscaled ? upscale.outH() : texH;
+            glUniform2f(shader.uTexSize, (float)tw, (float)th);
             glUniform1f(shader.uSrcScale, settings.screenFilter == 1 ? 1.0f : scale);
             glUniform1f(shader.uScanlines, settings.scanlines ? 1.0f : 0.0f);
             glUniform1f(shader.uLines, lines);

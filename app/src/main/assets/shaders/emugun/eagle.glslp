@@ -1,0 +1,6 @@
+# EmuGun VR preset: Eagle 2x (EmuGun VR's own shader, GPLv3).
+shaders = 1
+shader0 = eagle.glsl
+filter_linear0 = false
+scale_type0 = source
+scale0 = 2.0

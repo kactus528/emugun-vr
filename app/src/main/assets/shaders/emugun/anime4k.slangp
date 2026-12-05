@@ -1,0 +1,18 @@
+# EmuGun VR preset: Anime4K (bloc97) four-pass push/gradient sharpener at 2x.
+shaders = 4
+shader0 = ../slang/anime4k/anime4k-compute-lum.slang
+filter_linear0 = true
+scale_type0 = source
+scale0 = 2.0
+shader1 = ../slang/anime4k/anime4k-push.slang
+filter_linear1 = false
+scale_type1 = source
+scale1 = 1.0
+shader2 = ../slang/anime4k/anime4k-compute-gradient.slang
+filter_linear2 = false
+scale_type2 = source
+scale2 = 1.0
+shader3 = ../slang/anime4k/anime4k-pushgrad-weak.slang
+filter_linear3 = false
+scale_type3 = source
+scale3 = 1.0

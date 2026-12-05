@@ -1,0 +1,10 @@
+# EmuGun VR preset: Scale4x = Scale2x applied twice (the standard definition).
+shaders = 2
+shader0 = ../scalenx/shaders/scale2x.glsl
+filter_linear0 = false
+scale_type0 = source
+scale0 = 2.0
+shader1 = ../scalenx/shaders/scale2x.glsl
+filter_linear1 = false
+scale_type1 = source
+scale1 = 2.0
