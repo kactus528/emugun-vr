@@ -88,15 +88,13 @@ struct App {
 
     // Aim calibration wizard: 0 off, 1 first marker, 2 second marker
     int calStep = 0;
-    float calSentU[2] = {}, calSentV[2] = {};
     bool calHaveShot = false;     // phase: false = shoot the marker, true = point at the hit mark
     float calShotU = 0, calShotV = 0;
-    float calHitU[2] = {}, calHitV[2] = {};
+    std::vector<float> calPS_U, calPS_V, calPG_U, calPG_V;  // pairs: sent vs where the game marked it
     bool calRawValid = false;
     float calRawU = 0, calRawV = 0;  // where the right gun points right now (no calibration)
     GLuint calTex = 0;
     std::string calKey;
-    static constexpr float kCalU[2] = {-0.6f, 0.6f}, kCalV[2] = {0.6f, -0.6f};  // top-left, bottom-right
     int rendererIdx() const { return frameHw ? 1 : 0; }
 
     // Move-screen mode
@@ -552,7 +550,7 @@ struct App {
             {"Laser sight", [&S, onOff] { return onOff(S.laser); }, toggle(settings.laser)},
             {"Gun angle", [&S] { return std::to_string(S.gunAngleDeg) + " deg"; },
              [this](int d) { settings.gunAngleDeg = std::clamp(settings.gunAngleDeg + d * 5, -30, 45); saveSettings(); }},
-            {"Calibrate aim (2 points)", {}, [this](int) { startCalibration(); }},
+            {"Calibrate aim", {}, [this](int) { startCalibration(); }},
             {"HD picture crop", [&S] {
                  const char* n[] = {"Overscan", "None", "Borders"};
                  return std::string(n[std::clamp(S.hdCrop, 0, 2)]);
@@ -617,37 +615,48 @@ struct App {
         }
         calStep = 1;
         calHaveShot = false;
+        calPS_U.clear(); calPS_V.clear(); calPG_U.clear(); calPG_V.clear();
         calKey.clear();
         applyCoreOptions();
     }
 
+    // Left trigger: the game's mark for the latest shot is where the left controller points.
     void calibrationConfirm(float sentU, float sentV) {
-        int i = calStep - 1;
-        calSentU[i] = sentU;
-        calSentV[i] = sentV;
-        calHitU[i] = calRawU;
-        calHitV[i] = calRawV;
+        calPS_U.push_back(sentU);
+        calPS_V.push_back(sentV);
+        calPG_U.push_back(calRawU);
+        calPG_V.push_back(calRawV);
+        calHaveShot = false;
+        calKey.clear();
         xr.haptic(0, 0.4f, 0.05f);
-        if (calStep == 1) {
-            calStep = 2;
-            calHaveShot = false;
-            calKey.clear();
-            return;
-        }
-        calStep = 0;
-        auto solve = [](float s0, float s1, float g0, float g1, float& scale, float& off) {
-            float ds = s1 - s0;
-            if (std::fabs(ds) < 0.3f) return false;
-            float a = (g1 - g0) / ds;  // game position per unit sent
-            float b = g0 - a * s0;
-            if (a < 0.6f || a > 1.7f) return false;
-            scale = 1.0f / a;
-            off = -b / a;
+
+        auto spread = [](const std::vector<float>& v) {
+            return *std::max_element(v.begin(), v.end()) - *std::min_element(v.begin(), v.end());
+        };
+        if (calPS_U.size() < 2 || spread(calPS_U) < 0.5f || spread(calPS_V) < 0.5f) return;  // need more
+
+        // Least-squares line per axis: game = a * sent + b; we want sent = (aimed - b) / a.
+        auto fit = [](const std::vector<float>& sx, const std::vector<float>& gx, float& scale, float& off) {
+            double n = (double)sx.size(), ms = 0, mg = 0;
+            for (size_t i = 0; i < sx.size(); ++i) { ms += sx[i]; mg += gx[i]; }
+            ms /= n;
+            mg /= n;
+            double cov = 0, var = 0;
+            for (size_t i = 0; i < sx.size(); ++i) {
+                cov += (sx[i] - ms) * (gx[i] - mg);
+                var += (sx[i] - ms) * (sx[i] - ms);
+            }
+            if (var < 1e-4) return false;
+            double a = cov / var, b = mg - a * ms;
+            if (a < 0.6 || a > 1.7) return false;
+            scale = (float)(1.0 / a);
+            off = (float)(-b / a);
             return true;
         };
         float sx, ox, sy, oy;
-        bool okX = solve(calSentU[0], calSentU[1], calHitU[0], calHitU[1], sx, ox);
-        bool okY = solve(calSentV[0], calSentV[1], calHitV[0], calHitV[1], sy, oy);
+        bool okX = fit(calPS_U, calPG_U, sx, ox);
+        bool okY = fit(calPS_V, calPG_V, sy, oy);
+        calStep = 0;
         if (!okX || !okY) {
             emu.setStatus("Calibration didn't look right - try again from the menu.");
             return;
@@ -666,18 +675,18 @@ struct App {
     }
 
     void updateCalibrationText() {
-        std::string key = std::to_string(calStep) + (calHaveShot ? "b" : "a");
+        std::string key = std::to_string(calStep) + (calHaveShot ? "b" : "a") + std::to_string(calPS_U.size());
         if (key == calKey) return;
         calKey = key;
         if (!calTex) calTex = makeTexture(1024, 96, true, true);
         Canvas c(1024, 96);
         c.clear(0x10131c);
         c.frameRect(0, 0, 1024, 96, 3, 0xffc857);
-        std::string a = "AIM CALIBRATION - marker " + std::to_string(calStep) + " of 2";
-        std::string b = calHaveShot ? "Now point the LEFT controller at the GAME's hit mark or cursor"
-                                    : "Aim at the centre of the yellow marker and shoot once.";
-        std::string d = calHaveShot ? "and press the LEFT trigger.   Left Menu button cancels."
-                                    : "(Right trigger.)   Left Menu button cancels.";
+        std::string a = "AIM CALIBRATION - " + std::to_string(calPS_U.size()) + " shot" +
+                        (calPS_U.size() == 1 ? "" : "s") + " marked";
+        std::string b = calHaveShot ? "Point the LEFT controller at the game's mark for that shot, press LEFT trigger."
+                                    : "Play as normal. After a shot, mark where the game put it with the left controller.";
+        std::string d = "Mark shots far apart, e.g. top-left and bottom-right.   Left Menu button cancels.";
         c.text((1024 - Canvas::textWidth(a, 2)) / 2, 12, a, 2, 0xffc857);
         c.text((1024 - Canvas::textWidth(b, 1) * 3 / 2) / 2, 44, b, 1, 0xffffff);
         c.text((1024 - Canvas::textWidth(d, 1)) / 2, 66, d, 1, 0xffffff);
@@ -932,13 +941,11 @@ struct App {
                 // Pointing at the screen must never read as off-screen, even after calibration.
                 g.x = (int16_t)(std::clamp(su, -0.97f, 0.97f) * 32767.0f);
                 g.y = (int16_t)(std::clamp(-sv, -0.97f, 0.97f) * 32767.0f);
-                if (calStep && h == 1) {
-                    if (s.trigEdge && !calHaveShot) {
-                        calHaveShot = true;  // what we sent for this shot
-                        calShotU = su;
-                        calShotV = sv;
-                        calKey.clear();
-                    }
+                if (calStep && h == 1 && s.trigEdge) {
+                    calHaveShot = true;  // what we sent for the latest shot
+                    calShotU = su;
+                    calShotV = sv;
+                    calKey.clear();
                 }
             } else {
                 g.offscreen = true;
@@ -1079,19 +1086,11 @@ struct App {
             }
         }
 
-        if (calStep && !calHaveShot) {
-            int i = calStep - 1;
-            Vec3 c = r.center + r.right * (kCalU[i] * r.hw) + r.up * (kCalV[i] * r.hh) + r.normal * 0.006f;
-            Color y = srgb(0xffc857);
-            float k = r.hw * 0.06f;
-            drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, k * 2.2f, k * 0.25f, 1), 0, 1, y);
-            drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, k * 0.25f, k * 2.2f, 1), 0, 1, y);
-            for (int e = 0; e < 4; ++e) {  // square ring
-                Vec3 off = (e < 2 ? r.up : r.right) * ((e % 2 ? -1.0f : 1.0f) * k * 0.6f);
-                bool horiz = e < 2;
-                drawMesh(scene.unitQuad, vp,
-                         basisMat(c + off, r.right, r.up, r.normal, horiz ? k * 1.3f : k * 0.12f, horiz ? k * 0.12f : k * 1.3f, 1),
-                         0, 1, y);
+        if (calStep) {
+            for (size_t i = 0; i < calPG_U.size(); ++i) {
+                Vec3 c = r.center + r.right * (calPG_U[i] * r.hw) + r.up * (calPG_V[i] * r.hh) + r.normal * 0.006f;
+                float k = r.hw * 0.015f;
+                drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, k, k, 1), 0, 1, srgb(0xffc857));
             }
         }
         if (calStep) {
