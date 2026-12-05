@@ -34,12 +34,18 @@ jobs:
           set -e
           dest=app/src/main/jniLibs/arm64-v8a
           mkdir -p "$dest" /tmp/cores
-          grep -v '^\s*#' cores.txt | grep -v '^\s*$' | while read -r core; do
+          grep -v '^\s*#' cores.txt | grep -v '^\s*$' | while read -r entry; do
+            core="${entry%\?}"
             echo "Fetching $core"
-            curl -fsSL --retry 3 -o "/tmp/cores/$core.zip" \
-              "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/${core}_libretro_android.so.zip"
-            unzip -o -q "/tmp/cores/$core.zip" -d /tmp/cores
-            mv "/tmp/cores/${core}_libretro_android.so" "$dest/lib${core}_libretro.so"
+            if curl -fsSL --retry 3 -o "/tmp/cores/$core.zip" \
+                "https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/${core}_libretro_android.so.zip"; then
+              unzip -o -q "/tmp/cores/$core.zip" -d /tmp/cores
+              mv "/tmp/cores/${core}_libretro_android.so" "$dest/lib${core}_libretro.so"
+            elif [ "$core" != "$entry" ]; then
+              echo "::warning::optional core $core not available, skipping"
+            else
+              echo "::error::required core $core could not be downloaded"; exit 1
+            fi
           done
           ls -la "$dest"
 

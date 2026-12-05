@@ -5,8 +5,10 @@
 #include <cstdarg>
 #include <cstdio>
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <dlfcn.h>
+#include <unistd.h>
 #include <sys/stat.h>
 
 static RetroHost* g_host = nullptr;
@@ -55,6 +57,15 @@ static void cbLog(enum retro_log_level level, const char* fmt, ...) {
 }
 
 static bool cbRumble(unsigned, enum retro_rumble_effect, uint16_t) { return true; }
+
+// GPU-rendered cores look up GL functions and the framebuffer they should draw into.
+static retro_proc_address_t hwGetProc(const char* sym) {
+    static void* gles = dlopen("libGLESv3.so", RTLD_NOW | RTLD_LOCAL);
+    void* p = gles ? dlsym(gles, sym) : nullptr;
+    if (!p) p = (void*)eglGetProcAddress(sym);
+    return (retro_proc_address_t)p;
+}
+static uintptr_t hwGetFb() { return g_host->hwFramebuffer(); }
 
 // ---- lifecycle -----------------------------------------------------------
 
@@ -128,9 +139,13 @@ std::string RetroHost::status() {
     return status_;
 }
 
-std::string RetroHost::loadedTitle() {
+std::string RetroHost::runningCore() {
     std::lock_guard<std::mutex> l(cmdMutex_);
-    return loaded_ ? game_.title : std::string();
+    return loaded_ ? game_.core : std::string();
+}
+
+bool RetroHost::coreAvailable(const std::string& name) const {
+    return access((paths_.libDir + "/lib" + name + "_libretro.so").c_str(), R_OK) == 0;
 }
 
 RetroHost::Core* RetroHost::getCore(const std::string& name) {
@@ -224,6 +239,8 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
         gi.size = romData_.size();
     }
     core_ = c;
+    hwRequested_ = false;
+    hw_ = {};
     if (!c->load_game(&gi)) {
         core_ = nullptr;
         setStatus("Couldn't start " + g.title + ". Check the file and BIOS.");
@@ -231,6 +248,12 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
     }
     retro_system_av_info av{};
     c->get_system_av_info(&av);
+    if (hwRequested_) {
+        ensureCoreFbo(av.geometry.max_width, av.geometry.max_height);
+        hwActive_ = true;
+        if (hw_.context_reset) hw_.context_reset();
+        LOGI("GPU renderer active, framebuffer %ux%u", fboW_, fboH_);
+    }
     fps_ = av.timing.fps > 1 ? av.timing.fps : 60.0;
     resPhase_ = 0;
     resPrev_[0] = resPrev_[1] = 0;
@@ -260,11 +283,15 @@ void RetroHost::doUnload() {
     if (!loaded_ || !core_) return;
     saveSram();
     core_->unload_game();
+    if (hwActive_ && hw_.context_destroy) hw_.context_destroy();
+    hwActive_ = hwRequested_ = false;
     loaded_ = false;
     core_ = nullptr;
     {
         std::lock_guard<std::mutex> l(frameMutex_);
         frameW_ = frameH_ = 0;
+        frameIsHw_ = false;
+        if (hwFence_) { glDeleteSync(hwFence_); hwFence_ = nullptr; }
         ++frameSeq_;
     }
     setStatus("");
@@ -313,6 +340,7 @@ void RetroHost::loadSram() {
 void RetroHost::threadMain() {
     using clock = std::chrono::steady_clock;
     auto lastSave = clock::now();
+    glReady_ = initGl();
     while (!quit_) {
         std::deque<std::function<void()>> todo;
         {
@@ -341,6 +369,141 @@ void RetroHost::threadMain() {
         }
     }
     doUnload();
+    destroyGl();
+}
+
+// ---- GPU-rendered cores --------------------------------------------------
+
+bool RetroHost::initGl() {
+    if (dpy_ == EGL_NO_DISPLAY || share_ == EGL_NO_CONTEXT) return false;
+    const EGLint ctxAttr[] = {EGL_CONTEXT_CLIENT_VERSION, 3, EGL_NONE};
+    ctx_ = eglCreateContext(dpy_, cfg_, share_, ctxAttr);
+    const EGLint pb[] = {EGL_WIDTH, 16, EGL_HEIGHT, 16, EGL_NONE};
+    surf_ = eglCreatePbufferSurface(dpy_, cfg_, pb);
+    if (ctx_ == EGL_NO_CONTEXT || surf_ == EGL_NO_SURFACE || !eglMakeCurrent(dpy_, surf_, surf_, ctx_)) {
+        LOGE("emulator GL context failed (0x%x) - HD renderer unavailable", eglGetError());
+        return false;
+    }
+    LOGI("emulator GL context ready");
+    return true;
+}
+
+void RetroHost::destroyGl() {
+    if (!glReady_) return;
+    for (auto& r : ring_) {
+        if (r.fbo) glDeleteFramebuffers(1, &r.fbo);
+        if (r.tex) glDeleteTextures(1, &r.tex);
+    }
+    for (auto& d : graveyard_) {
+        glDeleteFramebuffers(1, &d.fbo);
+        glDeleteTextures(1, &d.tex);
+    }
+    if (coreFbo_) glDeleteFramebuffers(1, &coreFbo_);
+    if (coreColor_) glDeleteRenderbuffers(1, &coreColor_);
+    if (coreDepth_) glDeleteRenderbuffers(1, &coreDepth_);
+    eglMakeCurrent(dpy_, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+    eglDestroySurface(dpy_, surf_);
+    eglDestroyContext(dpy_, ctx_);
+    glReady_ = false;
+}
+
+void RetroHost::ensureCoreFbo(unsigned w, unsigned h) {
+    GLint maxRb = 4096;
+    glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &maxRb);
+    w = std::min<unsigned>(std::max(w, 64u), (unsigned)maxRb);
+    h = std::min<unsigned>(std::max(h, 64u), (unsigned)maxRb);
+    if (coreFbo_ && w <= fboW_ && h <= fboH_) return;
+    w = std::max(w, fboW_);
+    h = std::max(h, fboH_);
+    GLint prevFb = 0, prevRb = 0;
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &prevFb);
+    glGetIntegerv(GL_RENDERBUFFER_BINDING, &prevRb);
+    if (!coreFbo_) glGenFramebuffers(1, &coreFbo_);
+    if (!coreColor_) glGenRenderbuffers(1, &coreColor_);
+    glBindRenderbuffer(GL_RENDERBUFFER, coreColor_);
+    glRenderbufferStorage(GL_RENDERBUFFER, GL_RGBA8, (GLsizei)w, (GLsizei)h);
+    glBindFramebuffer(GL_FRAMEBUFFER, coreFbo_);
+    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, coreColor_);
+    if (hw_.depth) {
+        if (!coreDepth_) glGenRenderbuffers(1, &coreDepth_);
+        glBindRenderbuffer(GL_RENDERBUFFER, coreDepth_);
+        glRenderbufferStorage(GL_RENDERBUFFER, hw_.stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24, (GLsizei)w,
+                              (GLsizei)h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, hw_.stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+                                  GL_RENDERBUFFER, coreDepth_);
+    }
+    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) LOGE("core framebuffer incomplete");
+    glBindFramebuffer(GL_FRAMEBUFFER, (GLuint)prevFb);
+    glBindRenderbuffer(GL_RENDERBUFFER, (GLuint)prevRb);
+    fboW_ = w;
+    fboH_ = h;
+    LOGI("core framebuffer %ux%u", w, h);
+}
+
+// Copy the core's picture (bottom-left origin) into a top-row-first mipmapped texture
+// the renderer can sample on its own context. A fence tells the renderer when it's ready.
+void RetroHost::publishHwFrame(unsigned w, unsigned h) {
+    w = std::min(w, fboW_);
+    h = std::min(h, fboH_);
+    if (!w || !h) return;
+
+    for (auto it = graveyard_.begin(); it != graveyard_.end();) {
+        if (--it->frames <= 0) {
+            glDeleteFramebuffers(1, &it->fbo);
+            glDeleteTextures(1, &it->tex);
+            it = graveyard_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+
+    GLint prevRead = 0, prevDraw = 0, prevTex = 0, prevUnit = 0;
+    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &prevRead);
+    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &prevDraw);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &prevUnit);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &prevTex);
+    GLboolean scissor = glIsEnabled(GL_SCISSOR_TEST);
+    glDisable(GL_SCISSOR_TEST);
+
+    ringIdx_ = (ringIdx_ + 1) % 4;
+    RingTex& r = ring_[ringIdx_];
+    if (r.w != (int)w || r.h != (int)h) {
+        if (r.tex) graveyard_.push_back({r.tex, r.fbo, 8});
+        glGenTextures(1, &r.tex);
+        glBindTexture(GL_TEXTURE_2D, r.tex);
+        int levels = 1 + (int)std::floor(std::log2((double)std::max(w, h)));
+        glTexStorage2D(GL_TEXTURE_2D, levels, GL_RGBA8, (GLsizei)w, (GLsizei)h);
+        glGenFramebuffers(1, &r.fbo);
+        glBindFramebuffer(GL_DRAW_FRAMEBUFFER, r.fbo);
+        glFramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, r.tex, 0);
+        r.w = (int)w;
+        r.h = (int)h;
+    }
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, coreFbo_);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, r.fbo);
+    bool flip = hw_.bottom_left_origin;
+    glBlitFramebuffer(0, 0, (GLint)w, (GLint)h, 0, flip ? (GLint)h : 0, (GLint)w, flip ? 0 : (GLint)h,
+                      GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    glBindTexture(GL_TEXTURE_2D, r.tex);
+    glGenerateMipmap(GL_TEXTURE_2D);
+
+    glBindTexture(GL_TEXTURE_2D, (GLuint)prevTex);
+    glActiveTexture((GLenum)prevUnit);
+    glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)prevRead);
+    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)prevDraw);
+    if (scissor) glEnable(GL_SCISSOR_TEST);
+
+    GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    glFlush();
+    std::lock_guard<std::mutex> l(frameMutex_);
+    if (hwFence_) glDeleteSync(hwFence_);  // renderer skipped the previous frame
+    hwFence_ = fence;
+    hwTex_ = r.tex;
+    frameW_ = (int)w;
+    frameH_ = (int)h;
+    frameIsHw_ = true;
+    ++frameSeq_;
 }
 
 // ---- callbacks -----------------------------------------------------------
@@ -414,6 +577,7 @@ bool RetroHost::env(unsigned cmd, void* data) {
         if ((cmd & ~RETRO_ENVIRONMENT_EXPERIMENTAL) == RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO) {
             auto* av = (const retro_system_av_info*)data;
             if (av->timing.fps > 1) fps_ = av->timing.fps;
+            if (hwActive_) ensureCoreFbo(av->geometry.max_width, av->geometry.max_height);
         }
         return true;
     case RETRO_ENVIRONMENT_SET_MESSAGE: {
@@ -426,6 +590,24 @@ bool RetroHost::env(unsigned cmd, void* data) {
     case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL:
     case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
         return true;
+    case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+        if (!glReady_) return false;
+        *(unsigned*)data = RETRO_HW_CONTEXT_OPENGLES_VERSION;
+        return true;
+    case RETRO_ENVIRONMENT_SET_HW_RENDER: {
+        auto* cb = (retro_hw_render_callback*)data;
+        bool gles3 = cb->context_type == RETRO_HW_CONTEXT_OPENGLES3 ||
+                     (cb->context_type == RETRO_HW_CONTEXT_OPENGLES_VERSION && cb->version_major >= 3);
+        if (!glReady_ || !gles3) return false;
+        cb->get_current_framebuffer = hwGetFb;
+        cb->get_proc_address = hwGetProc;
+        hw_ = *cb;
+        hwRequested_ = true;
+        LOGI("core requested GLES %u.%u renderer", cb->version_major, cb->version_minor);
+        return true;
+    }
+    case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
+        return true;
     case RETRO_ENVIRONMENT_GET_LANGUAGE:
         *(unsigned*)data = RETRO_LANGUAGE_ENGLISH;
         return true;
@@ -435,7 +617,11 @@ bool RetroHost::env(unsigned cmd, void* data) {
 }
 
 void RetroHost::video(const void* data, unsigned w, unsigned h, size_t pitch) {
-    if (!data || data == RETRO_HW_FRAME_BUFFER_VALID || !w || !h) return;
+    if (!data || !w || !h) return;
+    if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+        if (hwActive_) publishHwFrame(w, h);
+        return;
+    }
     std::lock_guard<std::mutex> l(frameMutex_);
     frame_.resize((size_t)w * h);
     const auto* src = (const uint8_t*)data;
@@ -457,14 +643,28 @@ void RetroHost::video(const void* data, unsigned w, unsigned h, size_t pitch) {
     }
     frameW_ = (int)w;
     frameH_ = (int)h;
+    frameIsHw_ = false;
     ++frameSeq_;
 }
 
-bool RetroHost::fetchFrame(uint64_t& lastSeq, const std::function<void(const uint32_t*, int, int)>& upload) {
+bool RetroHost::fetchFrame(uint64_t& lastSeq, const std::function<void(const FrameView&)>& upload) {
     std::lock_guard<std::mutex> l(frameMutex_);
     if (frameSeq_ == lastSeq) return false;
     lastSeq = frameSeq_;
-    upload(frameW_ && frameH_ ? frame_.data() : nullptr, frameW_, frameH_);
+    FrameView v;
+    v.w = frameW_;
+    v.h = frameH_;
+    if (frameW_ && frameH_) {
+        if (frameIsHw_) {
+            v.hw = true;
+            v.tex = hwTex_;
+            v.fence = hwFence_;
+            hwFence_ = nullptr;  // the renderer owns it now
+        } else {
+            v.px = frame_.data();
+        }
+    }
+    upload(v);
     return true;
 }
 

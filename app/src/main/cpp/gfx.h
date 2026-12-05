@@ -138,7 +138,8 @@ struct Shader {
     GLuint prog = 0;
     GLint uMVP = -1, uModel = -1, uTex = -1, uUseTex = -1, uTint = -1, uLightPos = -1,
           uLightCol = -1, uAmbient = -1, uScreenMode = -1, uScanlines = -1, uLines = -1, uUvScale = -1,
-          uScreenLight = -1, uScreenLightPos = -1;
+          uScreenLight = -1, uScreenLightPos = -1, uSwizzle = -1, uDecode = -1, uFilter = -1,
+          uTexSize = -1, uSrcScale = -1;
     bool build();
 };
 

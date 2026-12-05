@@ -35,7 +35,13 @@ void Settings::load(const std::string& path) {
         else if (k == "screenYaw") screenYaw = fl;
         else if (k == "screenWidth") screenWidth = fl;
         else if (k == "scanlines2") scanlines = i;
-        else if (k == "smoothPicture") smoothPicture = i;
+        else if (k == "renderer") renderer = i;
+        else if (k == "resScale") resScale = i;
+        else if (k == "pgxp") pgxp = i;
+        else if (k == "texFilter") texFilter = i;
+        else if (k == "trueColor") trueColor = i;
+        else if (k == "msaa") msaa = i;
+        else if (k == "screenFilter") screenFilter = i;
         else if (k == "floorGrid") floorGrid = i;
         else if (k == "refreshRate2") refreshRate = i;
         else if (k == "stickMove") stickMove = i;
@@ -56,8 +62,9 @@ void Settings::save(const std::string& path) const {
                  duckDepthCm, coverButton, coverHoldToHide);
     std::fprintf(f, "screenX=%.3f\nscreenY=%.3f\nscreenZ=%.3f\nscreenYaw=%.2f\nscreenWidth=%.2f\n", screenX, screenY,
                  screenZ, screenYaw, screenWidth);
-    std::fprintf(f, "scanlines2=%d\nsmoothPicture=%d\nfloorGrid=%d\nrefreshRate2=%d\n", scanlines, smoothPicture,
-                 floorGrid, refreshRate);
+    std::fprintf(f, "renderer=%d\nresScale=%d\npgxp=%d\ntexFilter=%d\ntrueColor=%d\nmsaa=%d\nscreenFilter=%d\n",
+                 renderer, resScale, pgxp, texFilter, trueColor, msaa, screenFilter);
+    std::fprintf(f, "scanlines2=%d\nfloorGrid=%d\nrefreshRate2=%d\n", scanlines, floorGrid, refreshRate);
     std::fprintf(f, "stickMove=%d\nmoveSpeed=%.2f\nsnapTurnDeg=%d\n", stickMove, moveSpeed, snapTurnDeg);
     std::fclose(f);
     std::rename(tmp.c_str(), path.c_str());

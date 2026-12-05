@@ -20,8 +20,15 @@ struct Settings {
     // Floating screen, relative to the recentered home position (meters / degrees)
     float screenX = 0, screenY = 1.35f, screenZ = -2.4f, screenYaw = 0;
     float screenWidth = 2.0f;
+    // Picture
+    int renderer = 1;             // 0 = Classic (PCSX ReARMed, software), 1 = HD (SwanStation, GPU)
+    int resScale = 3;             // HD: 1-5x internal resolution; Classic: 1 or 2
+    bool pgxp = true;             // HD: fixes wobbly polygons and warping textures
+    int texFilter = 0;            // HD: 0 off, 1 bilinear, 2 JINC2, 3 xBR
+    bool trueColor = true;        // no dithering / colour banding
+    int msaa = 1;                 // HD: 1 (off), 2, 4
+    int screenFilter = 0;         // 0 smooth, 1 sharp pixels, 2 sharpen, 3 CRT
     bool scanlines = false;
-    bool smoothPicture = true;
     bool floorGrid = false;
     int refreshRate = 0;          // 0 = auto (120 Hz when available: each game frame shows exactly twice)
     // Comfort: movement is always player-driven and off by default.

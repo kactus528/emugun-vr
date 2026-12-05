@@ -13,6 +13,9 @@ const std::vector<CoreInfo>& knownCores() {
         // GunCon = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0) in pcsx_rearmed.
         {"pcsx_rearmed", "PlayStation", {"cue", "chd", "pbp", "m3u", "iso", "bin", "img", "ccd"},
          RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0)},
+        // HD PlayStation renderer (GPU). Same files; chosen at load time by the Renderer setting.
+        {"swanstation", "PlayStation", {"cue", "chd", "pbp", "m3u", "iso", "bin", "img", "ccd"},
+         RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0)},
     };
     return cores;
 }

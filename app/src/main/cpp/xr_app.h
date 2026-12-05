@@ -49,6 +49,9 @@ public:
     bool headValid = false;
 
     void haptic(int hand, float amplitude, float seconds);
+    EGLDisplay eglDisplay() const { return display_; }
+    EGLConfig eglConfig() const { return config_; }
+    EGLContext eglContext() const { return context_; }
     std::vector<float> refreshRates() const { return rates_; }
     void requestRefreshRate(float hz);
 

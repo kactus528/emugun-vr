@@ -2,7 +2,10 @@
 
 Play light gun games from emulated consoles on a Meta Quest 2 (or newer). The game plays on a big screen floating in the dark, which you can move and resize. Your Touch controller is the gun.
 
-Version 1 supports PlayStation GunCon games such as Time Crisis, Point Blank and Elemental Gearbolt. It uses the PCSX ReARMed libretro core.
+Version 1 supports PlayStation GunCon games such as Time Crisis, Point Blank and Elemental Gearbolt. It has two PS1 renderers:
+
+- **HD:** SwanStation, drawn on the headset's GPU. It needs a real BIOS.
+- **Classic:** PCSX ReARMed in software. It also works with the built-in BIOS.
 
 ## Install
 
@@ -45,8 +48,20 @@ You can change either folder later in the menu.
   - push the left stick to resize it,
   - pull the trigger to drop it.
 - **Recenter** puts the screen back in front of you.
-- **Smooth picture** (on by default) keeps the picture from shimmering at a distance. Turn it off for sharp, blocky pixels.
 - **Scanlines** are off by default. When on, they fade out automatically if they're too fine to see, so they don't shimmer.
+
+## Picture quality
+
+| Setting | What it does |
+|---|---|
+| **Renderer** | **HD** renders the 3D on the GPU at higher resolution. **Classic** is the original software renderer. If the HD renderer isn't available or there's no BIOS, the app falls back to Classic. |
+| **Resolution** | HD: 1×–5× (240p up to 1200p). Classic: 1× or 2×. 3× is a good balance on a Quest 2. |
+| **Fix wobbly 3D** (HD) | PGXP: stops polygons jittering and textures warping. |
+| **Texture smoothing** (HD) | Off, Bilinear, JINC2 or xBR, applied to the game's textures as they're drawn. |
+| **True color** | Removes the PS1's dithering pattern and colour banding. |
+| **Anti-aliasing** (HD) | 2× or 4× MSAA for smoother polygon edges. |
+| **Screen filter** | **Smooth**; **Sharp pixels** (crisp but anti-aliased); **Sharpen**; **CRT** (phosphor mask + scanlines). |
+
 - **Refresh rate: Auto** uses 120 Hz when the headset supports it. Games run at 60 frames per second, so at 120 Hz every game frame is shown exactly twice, which removes judder. Emulation is timed to the display.
 
 ## Comfort

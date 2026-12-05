@@ -168,16 +168,21 @@ void main() {
 )";
 
 static const char* kFS = R"(#version 300 es
-precision mediump float;
+precision highp float;
 in vec3 vWorld;
 in vec3 vNormal;
 in vec4 vColor;
 in vec2 vUv;
 uniform sampler2D uTex;
 uniform int uUseTex;       // 0 none, 1 multiply
-uniform int uScreenMode;   // 1 = emulator frame (BGRX bytes)
+uniform int uScreenMode;   // 1 = emulator picture
+uniform int uSwizzle;      // 1 = texture holds BGRX bytes
+uniform int uDecode;       // 1 = texture holds sRGB-encoded values in a linear format
+uniform int uFilter;       // 0 smooth, 1 sharp pixels, 2 sharpen, 3 CRT
+uniform vec2 uTexSize;     // texture size in texels
+uniform float uSrcScale;   // texels per original console pixel (HD renders > 1)
 uniform float uScanlines;  // 0..1 strength
-uniform float uLines;      // emulator picture height in lines
+uniform float uLines;      // console picture height in lines
 uniform vec2 uUvScale;
 uniform vec4 uTint;        // rgb add, a = mix to tint
 uniform vec3 uLightPos;
@@ -186,20 +191,60 @@ uniform vec3 uAmbient;
 uniform vec3 uScreenLight;
 uniform vec3 uScreenLightPos;
 out vec4 fragColor;
+
+vec3 fetchPic(vec2 uv, vec2 dx, vec2 dy) {
+    vec3 c = textureGrad(uTex, uv, dx, dy).rgb;
+    if (uSwizzle == 1) c = c.bgr;
+    if (uDecode == 1) c = mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));
+    return c;
+}
+
+vec3 screenColor() {
+    vec2 uv = vUv * uUvScale;
+    vec2 dx = dFdx(uv), dy = dFdy(uv);
+    vec2 p = uv * uTexSize;
+    vec2 fw = max(fwidth(p), vec2(1e-4));
+    vec2 suv = uv;
+    if (uFilter == 1 || uFilter == 3) {
+        // Crisp pixel edges, blended across exactly one screen pixel so they never shimmer.
+        vec2 pp = p / uSrcScale - 0.5;
+        vec2 cell = floor(pp);
+        vec2 f = clamp((fract(pp) - 0.5) / (fw / uSrcScale) + 0.5, 0.0, 1.0);
+        suv = (cell + f + 0.5) * uSrcScale / uTexSize;
+    }
+    vec3 c = fetchPic(suv, dx, dy);
+    if (uFilter == 2) {
+        // Unsharp mask at one console pixel radius.
+        vec2 o = uSrcScale / uTexSize;
+        vec3 blur = 0.25 * (fetchPic(uv + vec2(o.x, 0.0), dx, dy) + fetchPic(uv - vec2(o.x, 0.0), dx, dy) +
+                            fetchPic(uv + vec2(0.0, o.y), dx, dy) + fetchPic(uv - vec2(0.0, o.y), dx, dy));
+        c = clamp(c + (c - blur) * 0.8, 0.0, 1.0);
+    }
+    float lines = uScanlines;
+    if (uFilter == 3) {
+        lines = max(lines, 0.8);
+        // Soft RGB phosphor mask in console-pixel space, faded out when too fine to resolve.
+        float px = p.x / uSrcScale * 3.0;
+        float aaM = clamp(1.4 - fwidth(px) * 1.6, 0.0, 1.0);
+        float k = mod(floor(px), 3.0);
+        vec3 mask = k < 0.5 ? vec3(1.0, 0.75, 0.75) : (k < 1.5 ? vec3(0.75, 1.0, 0.75) : vec3(0.75, 0.75, 1.0));
+        c *= mix(vec3(1.0), mask * 1.2, 0.5 * aaM);
+    }
+    if (lines > 0.0) {
+        float y = vUv.y * uLines;
+        float aa = clamp(1.6 - fwidth(y) * 2.2, 0.0, 1.0);
+        float l = 0.5 + 0.5 * cos(y * 6.2831853);
+        c *= 1.0 - lines * 0.3 * l * aa;
+        if (uFilter == 3) c *= 1.0 + 0.15 * aa;
+    }
+    return c;
+}
+
 void main() {
     vec3 base = vColor.rgb;
     float alpha = 1.0;
     if (uScreenMode == 1) {
-        vec2 uv = vUv * uUvScale;
-        vec3 c = texture(uTex, uv).bgr;
-        if (uScanlines > 0.0) {
-            // Fade the lines out when they get too small to resolve, so they never shimmer.
-            float y = vUv.y * uLines;
-            float aa = clamp(1.6 - fwidth(y) * 2.2, 0.0, 1.0);
-            float line = 0.5 + 0.5 * cos(y * 6.2831853);
-            c *= 1.0 - uScanlines * 0.3 * line * aa;
-        }
-        fragColor = vec4(c, 1.0);
+        fragColor = vec4(screenColor(), 1.0);
         return;
     }
     if (uUseTex == 1) {
@@ -240,6 +285,11 @@ bool Shader::build() {
     uScreenMode = glGetUniformLocation(prog, "uScreenMode");
     uScanlines = glGetUniformLocation(prog, "uScanlines");
     uLines = glGetUniformLocation(prog, "uLines");
+    uSwizzle = glGetUniformLocation(prog, "uSwizzle");
+    uDecode = glGetUniformLocation(prog, "uDecode");
+    uFilter = glGetUniformLocation(prog, "uFilter");
+    uTexSize = glGetUniformLocation(prog, "uTexSize");
+    uSrcScale = glGetUniformLocation(prog, "uSrcScale");
     uUvScale = glGetUniformLocation(prog, "uUvScale");
     uScreenLight = glGetUniformLocation(prog, "uScreenLight");
     uScreenLightPos = glGetUniformLocation(prog, "uScreenLightPos");

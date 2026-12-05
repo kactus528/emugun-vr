@@ -75,8 +75,11 @@ struct App {
     // Screen
     Rect3 screen;
     GLuint emuTex = 0, idleTex = 0;
-    int texW = 0, texH = 0;
+    int texW = 0, texH = 0, swW = 0, swH = 0;
     bool haveFrame = false, anisotropy = false;
+    bool frameHw = false;      // current picture came from the HD (GPU) renderer
+    GLuint hwTex = 0;          // owned by the emulator thread
+    int lastGame = -1;
     uint64_t emuSeq = 0;
     std::string idleKey;
     double grantAcc = 0;
@@ -133,9 +136,38 @@ struct App {
     void saveSettings() { settings.save(settingsPath); }
 
     void applyCoreOptions() {
-        emu.setOption("pcsx_rearmed_gunconadjustx", std::to_string(settings.gunconAdjustX));
-        emu.setOption("pcsx_rearmed_gunconadjusty", std::to_string(settings.gunconAdjustY));
+        const Settings& S = settings;
+        // Classic (PCSX ReARMed)
+        emu.setOption("pcsx_rearmed_gunconadjustx", std::to_string(S.gunconAdjustX));
+        emu.setOption("pcsx_rearmed_gunconadjusty", std::to_string(S.gunconAdjustY));
+        emu.setOption("pcsx_rearmed_neon_enhancement_enable", S.resScale >= 2 ? "enabled" : "disabled");
+        emu.setOption("pcsx_rearmed_dithering", S.trueColor ? "disabled" : "enabled");
+        // HD (SwanStation)
+        const char* filters[] = {"Nearest", "Bilinear", "JINC2", "xBR"};
+        emu.setOption("swanstation_GPU_Renderer", "Auto");
+        emu.setOption("swanstation_GPU_ResolutionScale", std::to_string(std::clamp(S.resScale, 1, 5)));
+        emu.setOption("swanstation_GPU_PGXPEnable", S.pgxp ? "true" : "false");
+        emu.setOption("swanstation_GPU_PGXPCulling", "true");
+        emu.setOption("swanstation_GPU_PGXPTextureCorrection", "true");
+        emu.setOption("swanstation_GPU_TextureFilter", filters[std::clamp(S.texFilter, 0, 3)]);
+        emu.setOption("swanstation_GPU_TrueColor", S.trueColor ? "true" : "false");
+        emu.setOption("swanstation_GPU_MSAA", std::to_string(S.msaa == 4 ? 4 : S.msaa == 2 ? 2 : 1));
+        emu.setOption("swanstation_Display_AspectRatio", "4:3");
+        emu.setOption("swanstation_Display_ShowOSDMessages", "false");
     }
+
+    bool biosPresent() {
+        std::string d = biosDir();
+        for (const char* b : {"scph5500.bin", "scph5501.bin", "scph5502.bin", "scph1001.bin", "scph7001.bin",
+                              "scph7502.bin", "scph101.bin", "psxonpsp660.bin", "ps1_rom.bin"}) {
+            struct stat st;
+            if (stat((d + "/" + b).c_str(), &st) == 0) return true;
+        }
+        return storage::countBiosFiles(d) > 0;
+    }
+
+    bool hdUsable() { return emu.coreAvailable("swanstation") && biosPresent(); }
+    bool usingHd() { return settings.renderer == 1 && hdUsable(); }
 
     void rescan() {
         games = settings.gamesDir.empty() ? std::vector<GameEntry>() : scanGames(settings.gamesDir);
@@ -180,7 +212,11 @@ struct App {
         if (i >= games.size()) return;
         emu.setSystemDir(biosDir());
         if (xr.headValid) standingHeight = xr.head.p.y;
-        emu.load(games[i], settings.player2Gun);
+        GameEntry g = games[i];
+        if (g.core == "pcsx_rearmed" && usingHd()) g.core = "swanstation";
+        lastGame = (int)i;
+        applyCoreOptions();
+        emu.load(g, settings.player2Gun);
         haveFrame = false;
         idleKey.clear();
         closePanels();
@@ -334,8 +370,49 @@ struct App {
                  if (xr.hands[1].aimValid) moveDist = std::max(0.8f, length(screen.center - xr.hands[1].aim.p));
              }},
             {"Reset screen position", {}, [this](int) { settings.resetScreen(); saveSettings(); }},
-            {"Smooth picture", [&S, onOff] { return onOff(S.smoothPicture); },
-             [this](int) { settings.smoothPicture = !settings.smoothPicture; texW = texH = 0; emuSeq = 0; saveSettings(); }},
+            {"Renderer", [this] {
+                 if (settings.renderer == 0) return std::string("Classic");
+                 if (!emu.coreAvailable("swanstation")) return std::string("HD (missing)");
+                 return std::string(biosPresent() ? "HD" : "HD (needs BIOS)");
+             },
+             [this](int) {
+                 settings.renderer ^= 1;
+                 if (settings.resScale > 2 && settings.renderer == 0) settings.resScale = 2;
+                 saveSettings();
+                 if (emu.running() && lastGame >= 0) loadGame((size_t)lastGame);  // restart with the new renderer
+             }},
+            {"Resolution", [this] {
+                 int s = settings.renderer == 1 ? settings.resScale : std::min(settings.resScale, 2);
+                 return std::to_string(s) + "x (" + std::to_string(240 * s) + "p)";
+             },
+             [this](int d) {
+                 int maxS = settings.renderer == 1 ? 5 : 2;
+                 settings.resScale = std::clamp(settings.resScale + d, 1, maxS);
+                 applyCoreOptions();
+                 saveSettings();
+             }},
+            {"Fix wobbly 3D (HD)", [&S, onOff] { return onOff(S.pgxp); },
+             [this](int) { settings.pgxp = !settings.pgxp; applyCoreOptions(); saveSettings(); }},
+            {"Texture smoothing (HD)", [&S] {
+                 const char* n[] = {"Off", "Bilinear", "JINC2", "xBR"};
+                 return std::string(n[std::clamp(S.texFilter, 0, 3)]);
+             },
+             [this](int d) { settings.texFilter = (settings.texFilter + d + 4) % 4; applyCoreOptions(); saveSettings(); }},
+            {"True color (no dither)", [&S, onOff] { return onOff(S.trueColor); },
+             [this](int) { settings.trueColor = !settings.trueColor; applyCoreOptions(); saveSettings(); }},
+            {"Anti-aliasing (HD)", [&S] { return S.msaa > 1 ? std::to_string(S.msaa) + "x" : std::string("Off"); },
+             [this](int d) {
+                 const int o[] = {1, 2, 4};
+                 int i = settings.msaa == 4 ? 2 : settings.msaa == 2 ? 1 : 0;
+                 settings.msaa = o[std::clamp(i + d, 0, 2)];
+                 applyCoreOptions();
+                 saveSettings();
+             }},
+            {"Screen filter", [&S] {
+                 const char* n[] = {"Smooth", "Sharp pixels", "Sharpen", "CRT"};
+                 return std::string(n[std::clamp(S.screenFilter, 0, 3)]);
+             },
+             [this](int d) { settings.screenFilter = (settings.screenFilter + d + 4) % 4; saveSettings(); }},
             {"Scanlines", [&S, onOff] { return onOff(S.scanlines); }, toggle(settings.scanlines)},
             {"Floor grid", [&S, onOff] { return onOff(S.floorGrid); }, toggle(settings.floorGrid)},
             {"Refresh rate",
@@ -419,34 +496,64 @@ struct App {
         uploadTextureRGBA(idleTex, kIdleW, kIdleH, c.px.data());
     }
 
-    void uploadEmuFrame(const uint32_t* px, int w, int h) {
-        if (!px || w <= 0 || h <= 0) { haveFrame = false; return; }
-        if (w != texW || h != texH || !emuTex) {
+    void handleFrame(const FrameView& f) {
+        if (f.w <= 0 || f.h <= 0 || (!f.px && !f.tex)) {
+            haveFrame = false;
+            return;
+        }
+        if (f.hw) {
+            // HD renderer: the emulator thread drew into a shared texture; wait for it on the GPU.
+            if (f.fence) {
+                glWaitSync(f.fence, 0, GL_TIMEOUT_IGNORED);
+                glDeleteSync(f.fence);
+            }
+            hwTex = f.tex;
+            texW = f.w;
+            texH = f.h;
+            frameHw = true;
+            haveFrame = true;
+            return;
+        }
+        frameHw = false;
+        if (f.w != swW || f.h != swH || !emuTex) {
             if (emuTex) glDeleteTextures(1, &emuTex);
             glGenTextures(1, &emuTex);
             glBindTexture(GL_TEXTURE_2D, emuTex);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glTexImage2D(GL_TEXTURE_2D, 0, GL_SRGB8_ALPHA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            int levels = 1 + (int)std::floor(std::log2((double)std::max(f.w, f.h)));
+            glTexStorage2D(GL_TEXTURE_2D, levels, GL_SRGB8_ALPHA8, f.w, f.h);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            if (settings.smoothPicture) {
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                if (anisotropy) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 4.0f);
-            } else {
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-            }
-            texW = w;
-            texH = h;
-        } else {
-            glBindTexture(GL_TEXTURE_2D, emuTex);
-            glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+            swW = f.w;
+            swH = f.h;
         }
+        glBindTexture(GL_TEXTURE_2D, emuTex);
+        glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, f.w, f.h, GL_RGBA, GL_UNSIGNED_BYTE, f.px);
         // Mipmaps stop the picture shimmering when the screen is far away or seen at an angle.
-        if (settings.smoothPicture) glGenerateMipmap(GL_TEXTURE_2D);
+        glGenerateMipmap(GL_TEXTURE_2D);
+        texW = f.w;
+        texH = f.h;
         haveFrame = true;
+    }
+
+    // Sampling state is set on whichever texture is about to be drawn.
+    void bindPicture() {
+        GLuint t = frameHw ? hwTex : emuTex;
+        glActiveTexture(GL_TEXTURE0);
+        glBindTexture(GL_TEXTURE_2D, t);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        if (anisotropy) glTexParameterf(GL_TEXTURE_2D, GL_TEXTURE_MAX_ANISOTROPY_EXT, 4.0f);
+    }
+
+    // How many texels make one original console pixel, so filters work at console scale.
+    float pictureScale() const {
+        float s = 1;
+        if (frameHw) s = (float)std::clamp(settings.resScale, 1, 5);
+        else if (texH > 300 && settings.resScale >= 2) s = 2;
+        return s;
     }
 
     // ---------------------------------------------------------------------
@@ -600,7 +707,7 @@ struct App {
             grantAcc = 0;
         }
 
-        emu.fetchFrame(emuSeq, [this](const uint32_t* px, int w, int h) { uploadEmuFrame(px, w, h); });
+        emu.fetchFrame(emuSeq, [this](const FrameView& f) { handleFrame(f); });
         if (!emu.running()) haveFrame = false;
 
         updateIdleScreen();
@@ -655,13 +762,20 @@ struct App {
             Mat4 mvp = vp * screenM;
             glUniformMatrix4fv(shader.uMVP, 1, GL_FALSE, mvp.m);
             glUniformMatrix4fv(shader.uModel, 1, GL_FALSE, screenM.m);
+            float scale = pictureScale();
+            float lines = texH / scale;
+            if (lines > 300) lines *= 0.5f;  // interlaced 480-line modes: keep 240-line scanlines
             glUniform1i(shader.uScreenMode, 1);
+            glUniform1i(shader.uSwizzle, frameHw ? 0 : 1);
+            glUniform1i(shader.uDecode, frameHw ? 1 : 0);
+            glUniform1i(shader.uFilter, std::clamp(settings.screenFilter, 0, 3));
+            glUniform2f(shader.uTexSize, (float)texW, (float)texH);
+            glUniform1f(shader.uSrcScale, settings.screenFilter == 1 ? 1.0f : scale);
             glUniform1f(shader.uScanlines, settings.scanlines ? 1.0f : 0.0f);
-            glUniform1f(shader.uLines, (float)texH);
+            glUniform1f(shader.uLines, lines);
             glUniform2f(shader.uUvScale, 1.0f, 1.0f);
             glUniform4f(shader.uTint, 0, 0, 0, 0);
-            glActiveTexture(GL_TEXTURE0);
-            glBindTexture(GL_TEXTURE_2D, emuTex);
+            bindPicture();
             scene.unitQuad.draw();
             glUniform1i(shader.uScreenMode, 0);
         } else {
@@ -729,6 +843,7 @@ void android_main(android_app* a) {
     } else {
         app->initGraphics();
         app->rescan();
+        app->emu.setEgl(app->xr.eglDisplay(), app->xr.eglConfig(), app->xr.eglContext());
         app->emu.start({app->libDir, app->biosDir(), app->savesDir});
         app->applyCoreOptions();
         if (app->settings.gamesDir.empty()) {

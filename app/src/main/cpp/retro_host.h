@@ -1,10 +1,13 @@
-// Minimal libretro frontend. All core calls happen on one emulator thread.
+// Minimal libretro frontend. All core calls happen on one emulator thread, which also
+// owns a GL context shared with the renderer so GPU-rendered cores (HD) can draw.
 #pragma once
 #include "audio.h"
 #include "input_frame.h"
 #include "library.h"
+#include "libretro.h"
+#include <EGL/egl.h>
+#include <GLES3/gl3.h>
 #include <atomic>
-#include <condition_variable>
 #include <deque>
 #include <functional>
 #include <map>
@@ -12,6 +15,15 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+// What the renderer gets each new frame: CPU pixels (software cores) or a GL texture (HD cores).
+struct FrameView {
+    const uint32_t* px = nullptr;  // XRGB8888 (BGRX bytes), top row first
+    int w = 0, h = 0;
+    bool hw = false;
+    GLuint tex = 0;                // RGBA8, top row first, mipmapped
+    GLsync fence = nullptr;        // wait on this before sampling tex, then delete it
+};
 
 class RetroHost {
 public:
@@ -21,6 +33,7 @@ public:
         std::string saveDir;    // memory cards
     };
 
+    void setEgl(EGLDisplay d, EGLConfig c, EGLContext shareWith) { dpy_ = d; cfg_ = c; share_ = shareWith; }
     void start(const Paths& p);
     void shutdown();
 
@@ -35,20 +48,18 @@ public:
     void setSystemDir(const std::string& dir);
 
     // Display-locked pacing: the render loop grants emulated frames as display frames
-    // go by, so at 120 Hz every game frame is shown exactly twice (no judder/flicker).
+    // go by, so at 120 Hz every game frame is shown exactly twice.
     void grantFrames(int n);
     double fps() const { return fps_.load(); }
 
-    // Render thread: latest input. Button presses are latched so a quick tap
-    // between two emulated frames is never lost.
     void submitInput(const InputFrame& f);
-
-    // Render thread: copy out the newest frame if it changed. Pixels are XRGB8888 (BGRX bytes).
-    bool fetchFrame(uint64_t& lastSeq, const std::function<void(const uint32_t*, int w, int h)>& upload);
+    bool fetchFrame(uint64_t& lastSeq, const std::function<void(const FrameView&)>& upload);
 
     bool running() const { return loaded_; }
+    bool coreAvailable(const std::string& name) const;
+    std::string runningCore();
     std::string status();
-    std::string loadedTitle();
+    void setStatus(const std::string& s);
 
     // libretro callbacks (static trampolines use the single instance).
     bool env(unsigned cmd, void* data);
@@ -57,6 +68,7 @@ public:
     void audioSample(int16_t l, int16_t r);
     void inputPoll();
     int16_t inputState(unsigned port, unsigned device, unsigned index, unsigned id);
+    uintptr_t hwFramebuffer() const { return coreFbo_; }
 
 private:
     struct Core;
@@ -66,8 +78,12 @@ private:
     void applyPorts();
     void saveSram();
     void loadSram();
-    void setStatus(const std::string& s);
     Core* getCore(const std::string& name);
+    // GPU-rendered cores
+    bool initGl();
+    void destroyGl();
+    void ensureCoreFbo(unsigned w, unsigned h);
+    void publishHwFrame(unsigned w, unsigned h);
 
     Paths paths_;
     std::thread thread_;
@@ -85,15 +101,12 @@ private:
     std::vector<uint8_t> romData_;
     std::atomic<double> fps_{60.0};
     std::atomic<int> pending_{0};
-    double resPhase_ = 0;
-    int16_t resPrev_[2] = {0, 0};
-    std::vector<int16_t> resOut_;
-    int pixelFormat_ = 0;  // RETRO_PIXEL_FORMAT_*
+    int pixelFormat_ = 0;
 
     // Options: defaults from SET_VARIABLES, overridden by setOption.
     std::mutex optMutex_;
     std::map<std::string, std::string> optDefaults_, optOverrides_;
-    std::map<std::string, std::string> optCache_;  // stable c_str storage
+    std::map<std::string, std::string> optCache_;
     bool optDirty_ = true;
 
     // Video
@@ -101,6 +114,25 @@ private:
     std::vector<uint32_t> frame_;
     int frameW_ = 0, frameH_ = 0;
     uint64_t frameSeq_ = 0;
+    bool frameIsHw_ = false;
+    GLuint hwTex_ = 0;
+    GLsync hwFence_ = nullptr;
+
+    // GL (emulator thread)
+    EGLDisplay dpy_ = EGL_NO_DISPLAY;
+    EGLConfig cfg_ = nullptr;
+    EGLContext share_ = EGL_NO_CONTEXT, ctx_ = EGL_NO_CONTEXT;
+    EGLSurface surf_ = EGL_NO_SURFACE;
+    bool glReady_ = false;
+    retro_hw_render_callback hw_{};
+    bool hwRequested_ = false, hwActive_ = false;
+    GLuint coreFbo_ = 0, coreColor_ = 0, coreDepth_ = 0;
+    unsigned fboW_ = 0, fboH_ = 0;
+    struct RingTex { GLuint tex = 0, fbo = 0; int w = 0, h = 0; };
+    RingTex ring_[4];
+    int ringIdx_ = 0;
+    struct Dead { GLuint tex, fbo; int frames; };
+    std::vector<Dead> graveyard_;
 
     // Input
     std::mutex inputMutex_;
@@ -109,7 +141,9 @@ private:
     InputFrame cur_{};
 
     AudioOut audio_;
-    std::vector<int16_t> sampleScratch_;
+    double resPhase_ = 0;
+    int16_t resPrev_[2] = {0, 0};
+    std::vector<int16_t> resOut_;
 
     std::mutex statusMutex_;
     std::string status_;
