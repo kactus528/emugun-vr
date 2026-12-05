@@ -29,12 +29,22 @@ android {
         }
     }
 
+    // Fixed sideload key so new builds install over old ones (keeping your settings).
+    // It only identifies this hobby app; don't reuse it for anything else.
+    signingConfigs {
+        sideload {
+            storeFile file("sideload.keystore")
+            storePassword "emugunvr"
+            keyAlias "emugunvr"
+            keyPassword "emugunvr"
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
             debuggable false
-            // Sideload build: signed with the standard debug key.
-            signingConfig signingConfigs.debug
+            signingConfig signingConfigs.sideload
         }
     }
 

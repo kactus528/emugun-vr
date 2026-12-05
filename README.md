@@ -7,7 +7,7 @@ Version 1 supports PlayStation GunCon games such as Time Crisis, Point Blank and
 ## Install
 
 1. Download `EmuGunVR.apk` from the latest [Release](../../releases).
-2. Sideload it with SideQuest, or run `adb install -r EmuGunVR.apk`. If an older build is installed, uninstall it first.
+2. Sideload it with SideQuest, or run `adb install -r EmuGunVR.apk`. If you installed build 1 or 2, uninstall it once first. From build 3 on, new builds install over old ones and keep your settings.
 3. On the Quest, open **Library → Unknown Sources → EmuGun VR**.
 
 ## First launch: pick your folders
