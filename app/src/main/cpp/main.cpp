@@ -91,6 +91,13 @@ struct App {
     bool calHaveShot = false;     // phase: false = shoot the marker, true = point at the hit mark
     float calShotU = 0, calShotV = 0;
     std::vector<float> calPS_U, calPS_V, calPG_U, calPG_V;  // pairs: sent vs where the game marked it
+    bool calZone[2] = {false, false};                       // top-left, bottom-right done
+    bool calRightOk = false, calLeftOk = false;              // for the live checklist
+    static int calZoneOf(float u, float v) {
+        if (u < -0.25f && v > 0.25f) return 0;
+        if (u > 0.25f && v < -0.25f) return 1;
+        return -1;
+    }
     bool calRawValid = false;
     float calRawU = 0, calRawV = 0;  // where the right gun points right now (no calibration)
     GLuint calTex = 0;
@@ -616,6 +623,7 @@ struct App {
         calStep = 1;
         calHaveShot = false;
         calPS_U.clear(); calPS_V.clear(); calPG_U.clear(); calPG_V.clear();
+        calZone[0] = calZone[1] = false;
         calKey.clear();
         applyCoreOptions();
     }
@@ -629,10 +637,9 @@ struct App {
         calKey.clear();
         xr.haptic(0, 0.4f, 0.05f);
 
-        auto spread = [](const std::vector<float>& v) {
-            return *std::max_element(v.begin(), v.end()) - *std::min_element(v.begin(), v.end());
-        };
-        if (calPS_U.size() < 2 || spread(calPS_U) < 0.5f || spread(calPS_V) < 0.5f) return;  // need more
+        int z = calZoneOf(calRawU, calRawV);
+        if (z >= 0) calZone[z] = true;
+        if (!calZone[0] || !calZone[1]) return;  // need both corners
 
         // Least-squares line per axis: game = a * sent + b; we want sent = (aimed - b) / a.
         auto fit = [](const std::vector<float>& sx, const std::vector<float>& gx, float& scale, float& off) {
@@ -673,24 +680,41 @@ struct App {
         xr.haptic(1, 0.6f, 0.12f);
     }
 
+    static constexpr int kCalW = 1024, kCalH = 300;
     void updateCalibrationText() {
-        std::string key = std::to_string(calStep) + std::to_string(calPS_U.size());
+        std::string key = std::to_string(calPS_U.size()) + (calRightOk ? "R" : "r") + (calLeftOk ? "L" : "l") +
+                          (calZone[0] ? "A" : "a") + (calZone[1] ? "B" : "b");
         if (key == calKey) return;
         calKey = key;
-        if (!calTex) calTex = makeTexture(1024, 96, true, true);
-        Canvas c(1024, 96);
+        if (!calTex) calTex = makeTexture(kCalW, kCalH, true, true);
+        Canvas c(kCalW, kCalH);
         c.clear(0x10131c);
-        c.frameRect(0, 0, 1024, 96, 3, 0xffc857);
-        std::string a = "AIM CALIBRATION - " + std::to_string(calPS_U.size()) + " point" +
-                        (calPS_U.size() == 1 ? "" : "s") + " marked";
-        std::string b = "Hold the right gun still. Point the LEFT controller at the game's cursor (or the mark";
-        std::string b2 = "your last shot left) and press the LEFT trigger. The right gun is never used here.";
-        std::string d = "Do this at spots far apart, e.g. top-left and bottom-right.   Left Menu cancels.";
-        c.text((1024 - Canvas::textWidth(a, 2)) / 2, 12, a, 2, 0xffc857);
-        c.text((1024 - Canvas::textWidth(b, 1)) / 2, 40, b, 1, 0xffffff);
-        c.text((1024 - Canvas::textWidth(b2, 1)) / 2, 56, b2, 1, 0xffffff);
-        c.text((1024 - Canvas::textWidth(d, 1)) / 2, 76, d, 1, 0xc0c8d8);
-        uploadTextureRGBA(calTex, 1024, 96, c.px.data());
+        c.frameRect(0, 0, kCalW, kCalH, 4, 0xffc857);
+        c.text(24, 18, "AIM CALIBRATION", 4, 0xffc857, true);
+        c.text(kCalW - 24 - Canvas::textWidth("Left Menu button = cancel", 2), 30, "Left Menu button = cancel", 2, 0x9fb3d9);
+        auto step = [&](int y, const std::string& n, const std::string& t, int state) {
+            // state: 1 ok (green tick), 0 waiting (grey), -1 n/a
+            c.text(24, y, n, 3, 0xffffff);
+            c.text(80, y + 4, t, 2, 0xe6ecff);
+            if (state >= 0) {
+                std::string m = state ? "OK" : "--";
+                c.fillRect(kCalW - 96, y - 4, 72, 34, state ? 0x2e7a52 : 0x3a3f4f);
+                c.text(kCalW - 96 + (72 - Canvas::textWidth(m, 2)) / 2, y + 4, m, 2, 0xffffff);
+            }
+        };
+        step(80, "1", "Aim your RIGHT gun at one of the outlined corners. Hold it still.", calRightOk ? 1 : 0);
+        step(124, "2", "Point your LEFT controller at the GAME's cursor (or shot mark).", calLeftOk ? 1 : 0);
+        step(168, "3", "Press the LEFT trigger.  (The right trigger is left for the game.)", -1);
+        int y = 224;
+        c.text(24, y, "Corners:", 2, 0xffffff);
+        auto corner = [&](int x, const std::string& name, bool done) {
+            std::string t = name + (done ? "  DONE" : "  needed");
+            c.fillRect(x, y - 8, Canvas::textWidth(t, 2) + 24, 32, done ? 0x2e7a52 : 0x5a4a1c);
+            c.text(x + 12, y, t, 2, 0xffffff);
+        };
+        corner(170, "TOP-LEFT", calZone[0]);
+        corner(520, "BOTTOM-RIGHT", calZone[1]);
+        uploadTextureRGBA(calTex, kCalW, kCalH, c.px.data());
     }
 
     // ---- idle screen ------------------------------------------------------
@@ -956,6 +980,8 @@ struct App {
             if (s.trigEdge && emu.running()) xr.haptic(h, 0.55f, 0.04f);
         }
 
+        calRightOk = calHaveShot;
+        calLeftOk = calRawValid;
         // Left trigger: "the game's cursor/mark for where the right gun is aimed is here".
         if (calStep && hands[0].trigEdge && calHaveShot && calRawValid) calibrationConfirm(calShotU, calShotV);
         calRawValid = false;
@@ -1087,16 +1113,27 @@ struct App {
         }
 
         if (calStep) {
+            // Outlined target corners (green once done) and the points marked so far.
+            for (int zi = 0; zi < 2; ++zi) {
+                float cu = zi == 0 ? -0.62f : 0.62f, cv = zi == 0 ? 0.62f : -0.62f;
+                Color col = calZone[zi] ? srgb(0x3ddc84) : srgb(0xffc857);
+                Vec3 c = r.center + r.right * (cu * r.hw) + r.up * (cv * r.hh) + r.normal * 0.005f;
+                float bw = r.hw * 0.7f, bh = r.hh * 0.7f, t = std::max(0.004f, r.hw * 0.006f);
+                drawMesh(scene.unitQuad, vp, basisMat(c + r.up * (bh / 2), r.right, r.up, r.normal, bw, t, 1), 0, 1, col);
+                drawMesh(scene.unitQuad, vp, basisMat(c - r.up * (bh / 2), r.right, r.up, r.normal, bw, t, 1), 0, 1, col);
+                drawMesh(scene.unitQuad, vp, basisMat(c + r.right * (bw / 2), r.right, r.up, r.normal, t, bh, 1), 0, 1, col);
+                drawMesh(scene.unitQuad, vp, basisMat(c - r.right * (bw / 2), r.right, r.up, r.normal, t, bh, 1), 0, 1, col);
+            }
             for (size_t i = 0; i < calPG_U.size(); ++i) {
                 Vec3 c = r.center + r.right * (calPG_U[i] * r.hw) + r.up * (calPG_V[i] * r.hh) + r.normal * 0.006f;
-                float k = r.hw * 0.015f;
-                drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, k, k, 1), 0, 1, srgb(0xffc857));
+                float k = r.hw * 0.02f;
+                drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, k, k, 1), 0, 1, srgb(0x3ddc84));
             }
+            float pw = std::max(1.0f, r.hw * 1.6f), ph = pw * kCalH / kCalW;
+            Vec3 tc = r.center + r.up * (r.hh + ph / 2 + 0.05f) + r.normal * 0.01f;
+            drawMesh(scene.unitQuad, vp, basisMat(tc, r.right, r.up, r.normal, pw, ph, 1), calTex);
         }
-        if (calStep) {
-            Vec3 tc = r.center + r.up * (r.hh + r.hw * 0.08f);
-            drawMesh(scene.unitQuad, vp, basisMat(tc, r.right, r.up, r.normal, r.hw * 1.4f, r.hw * 0.13f, 1), calTex);
-        }
+
         // The other player's crosshair (online), in their colour.
         GunState rg;
         if (emu.netRemoteGun(rg) && !rg.offscreen && haveFrame) {
