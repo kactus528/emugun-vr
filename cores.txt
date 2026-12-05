@@ -3,3 +3,5 @@
 # A trailing ? marks a core as optional: if it can't be downloaded the build carries on without it.
 pcsx_rearmed
 swanstation?
+genesis_plus_gx
+fceumm

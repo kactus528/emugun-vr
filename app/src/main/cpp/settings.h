@@ -13,9 +13,14 @@ struct Settings {
     int gunAngleDeg = 0;
     int gunconAdjustX = 0;        // fine trim, percent of screen width
     int gunconAdjustY = 0;
-    // Aim calibration per renderer [0 classic, 1 HD]: sent = scale * aimed + offset (screen units -1..1)
-    float calScaleX[2] = {1, 1}, calOffX[2] = {0, 0};
-    float calScaleY[2] = {1, 1}, calOffY[2] = {0, 0};
+    // Aim calibration per profile: 0 PS1 Classic, 1 PS1 HD, 2 NES, 3 Master System, 4 Genesis, 5 Sega CD.
+    // sent = scale * aimed + offset (screen units -1..1)
+    static constexpr int kProfiles = 6;
+    float calScaleX[kProfiles] = {1, 1, 1, 1, 1, 1}, calOffX[kProfiles] = {};
+    float calScaleY[kProfiles] = {1, 1, 1, 1, 1, 1}, calOffY[kProfiles] = {};
+    // Game list
+    bool showAllGames = false;    // false = light gun games only
+    int libTab = 0;               // System shown in the game list
     // Cover / pedal (Time Crisis)
     bool physicalDuck = false;
     int duckDepthCm = 22;

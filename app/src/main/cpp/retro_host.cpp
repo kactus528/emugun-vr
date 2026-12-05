@@ -274,12 +274,16 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
     loadSram();
     loaded_ = true;
 
-    bool bios = false;
-    for (const char* b : {"scph5501.bin", "scph5500.bin", "scph5502.bin", "scph1001.bin", "scph7001.bin",
-                          "scph101.bin", "psxonpsp660.bin"})
-        if (fileExists(paths_.systemDir + "/" + b)) bios = true;
-    if (g.core == "pcsx_rearmed" && !bios)
+    auto has = [&](std::initializer_list<const char*> names) {
+        for (const char* n : names)
+            if (fileExists(paths_.systemDir + "/" + n)) return true;
+        return false;
+    };
+    if (g.core == "pcsx_rearmed" &&
+        !has({"scph5501.bin", "scph5500.bin", "scph5502.bin", "scph1001.bin", "scph7001.bin", "scph101.bin", "psxonpsp660.bin"}))
         setStatus("Playing " + g.title + " (no BIOS found - using built-in HLE BIOS)");
+    else if (g.system == System::SegaCD && !has({"bios_CD_U.bin", "bios_CD_E.bin", "bios_CD_J.bin"}))
+        setStatus("Sega CD games need a BIOS: put bios_CD_U.bin (or _E / _J) in your BIOS folder.");
     else
         setStatus("Playing " + g.title);
 }
@@ -304,8 +308,12 @@ void RetroHost::doUnload() {
 
 void RetroHost::applyPorts() {
     if (!core_) return;
-    core_->set_controller_port_device(0, game_.gunDevice);
-    core_->set_controller_port_device(1, (player2_ || netGame_) ? game_.gunDevice : RETRO_DEVICE_NONE);
+    int gp = game_.gunPort, other = 1 - gp;
+    bool second = (player2_ || netGame_) && game_.twoGuns;
+    core_->set_controller_port_device((unsigned)gp, game_.gunDevice);
+    core_->set_controller_port_device((unsigned)other, second ? game_.gunDevice : game_.padDevice);
+    for (int& p : lgPlayer_) p = -1;
+    lgNext_ = 0;
 }
 
 static std::string sramPath(const std::string& dir, const GameEntry& g) {
@@ -745,9 +753,12 @@ void RetroHost::inputPoll() {
 }
 
 int16_t RetroHost::inputState(unsigned port, unsigned device, unsigned index, unsigned id) {
-    if (port > 1) return 0;
-    const GunState& g = cur_.gun[port];
-    if ((device & RETRO_DEVICE_MASK) != RETRO_DEVICE_LIGHTGUN) return 0;
+    if (port > 3 || (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_LIGHTGUN) return 0;
+    // Guns can sit in any port (the NES Zapper and Sega guns use port 2). The first port the
+    // game reads a gun from is player 1, the next is player 2. This is deterministic, so it's
+    // the same on both headsets in online play.
+    if (lgPlayer_[port] < 0) lgPlayer_[port] = lgNext_ < 2 ? lgNext_++ : 1;
+    const GunState& g = cur_.gun[lgPlayer_[port]];
     switch (id) {
     case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_X: return g.x;
     case RETRO_DEVICE_ID_LIGHTGUN_SCREEN_Y: return g.y;

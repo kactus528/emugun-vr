@@ -16,16 +16,21 @@ struct PanelItem {
 
 class Panel {
 public:
-    static constexpr int kWidth = 720, kRowH = 44, kHeaderH = 64, kFooterH = 40;
+    static constexpr int kWidth = 720, kRowH = 44, kHeaderH = 64, kFooterH = 40, kTabH = 46;
 
     std::string title = "EMUGUN VR";
     std::string footer;
     bool open = false;
     int hovered = -1;  // visible row
+    // Optional tab strip under the title (e.g. one tab per system).
+    std::vector<std::string> tabs;
+    int activeTab = 0, hoveredTab = -1;
+    std::function<void(int)> onTab;
+    static constexpr int kTabPick = -100;  // pick() returns kTabPick - tab for a tab
     Rect3 rect;        // stage space
     Mesh quad;
 
-    void init(int rowsPerPage);
+    void init(int rowsPerPage, bool withTabs = false);
     void setItems(std::vector<PanelItem> items);
     // Places the panel at `dist` meters in front of the head, shifted sideways by `side` meters.
     void placeInFront(const Vec3& headPos, const Vec3& headForward, float dist, float side = 0);
@@ -36,6 +41,9 @@ public:
     GLuint texture() const { return tex_; }
 
 private:
+    int headerH() const { return kHeaderH + (withTabs_ ? kTabH : 0); }
+    bool withTabs_ = false;
+    std::string lastTabs_;
     int perPage() const;
     int pageCount() const;
     int visibleRows() const;

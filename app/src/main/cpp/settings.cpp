@@ -27,7 +27,8 @@ void Settings::load(const std::string& path) {
         else if (k == "gunconAdjustX") gunconAdjustX = i;
         else if (k == "gunconAdjustY") gunconAdjustY = i;
         else if (k.rfind("cal", 0) == 0 && k.size() > 4) {
-            int r = k.back() == '1' ? 1 : 0;
+            int r = k.back() - '0';
+            if (r < 0 || r >= kProfiles) continue;
             std::string n = k.substr(0, k.size() - 1);
             if (n == "calScaleX") calScaleX[r] = fl;
             else if (n == "calOffX") calOffX[r] = fl;
@@ -52,6 +53,8 @@ void Settings::load(const std::string& path) {
         else if (k == "msaa") msaa = i;
         else if (k == "screenFilter") screenFilter = i;
         else if (k == "hdCrop") hdCrop = i;
+        else if (k == "showAllGames") showAllGames = i;
+        else if (k == "libTab") libTab = i;
         else if (k == "floorGrid") floorGrid = i;
         else if (k == "refreshRate2") refreshRate = i;
         else if (k == "stickMove") stickMove = i;
@@ -68,7 +71,7 @@ void Settings::save(const std::string& path) const {
     std::fprintf(f, "gamesDir=%s\nbiosDir=%s\nnetLastIp=%s\n", gamesDir.c_str(), biosDir.c_str(), netLastIp.c_str());
     std::fprintf(f, "player2Gun=%d\ncrosshair=%d\nlaser=%d\ngunAngleDeg=%d\n", player2Gun, crosshair, laser, gunAngleDeg);
     std::fprintf(f, "gunconAdjustX=%d\ngunconAdjustY=%d\n", gunconAdjustX, gunconAdjustY);
-    for (int r = 0; r < 2; ++r)
+    for (int r = 0; r < kProfiles; ++r)
         std::fprintf(f, "calScaleX%d=%.5f\ncalOffX%d=%.5f\ncalScaleY%d=%.5f\ncalOffY%d=%.5f\n", r, calScaleX[r], r,
                      calOffX[r], r, calScaleY[r], r, calOffY[r]);
     std::fprintf(f, "physicalDuck=%d\nduckDepthCm=%d\ncoverButton=%d\ncoverHoldToHide=%d\n", physicalDuck,
@@ -77,7 +80,7 @@ void Settings::save(const std::string& path) const {
                  screenZ, screenYaw, screenWidth);
     std::fprintf(f, "renderer=%d\nresScale=%d\npgxp=%d\ntexFilter=%d\ntrueColor=%d\nmsaa=%d\nscreenFilter=%d\n",
                  renderer, resScale, pgxp, texFilter, trueColor, msaa, screenFilter);
-    std::fprintf(f, "hdCrop=%d\n", hdCrop);
+    std::fprintf(f, "hdCrop=%d\nshowAllGames=%d\nlibTab=%d\n", hdCrop, showAllGames, libTab);
     std::fprintf(f, "scanlines2=%d\nfloorGrid=%d\nrefreshRate2=%d\n", scanlines, floorGrid, refreshRate);
     std::fprintf(f, "stickMove=%d\nmoveSpeed=%.2f\nsnapTurnDeg=%d\n", stickMove, moveSpeed, snapTurnDeg);
     std::fclose(f);

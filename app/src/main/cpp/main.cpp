@@ -54,8 +54,12 @@ struct App {
     Shader shader;
     bool resumed = false;
 
-    std::string baseDir, appGamesDir, appBiosDir, savesDir, settingsPath, libDir;
+    std::string baseDir, appGamesDir, appBiosDir, savesDir, settingsPath, libDir, marksPath, cachePath;
     std::vector<GameEntry> games;
+    GunMarks marks;
+    GameEntry current;        // game currently loaded (for per-system settings)
+    bool haveCurrent = false;
+    std::vector<int> libIndex; // library rows -> games index
 
     Panel menuP, libP, folderP, netP;
     Keypad keypad;
@@ -102,8 +106,7 @@ struct App {
     float calRawU = 0, calRawV = 0;  // where the right gun points right now (no calibration)
     GLuint calTex = 0;
     std::string calKey;
-    int rendererIdx() const { return frameHw ? 1 : 0; }
-
+    
     // Move-screen mode
     bool moveScreen = false;
     float moveDist = 2.4f;
@@ -118,6 +121,8 @@ struct App {
         appBiosDir = baseDir + "/bios";
         savesDir = baseDir + "/saves";
         settingsPath = baseDir + "/settings.cfg";
+        marksPath = baseDir + "/gun_games.txt";
+        cachePath = baseDir + "/scan_cache.txt";
         for (auto& d : {baseDir, appGamesDir, appBiosDir, savesDir}) mkdir(d.c_str(), 0775);
 
 #ifdef __ANDROID__
@@ -145,7 +150,12 @@ struct App {
         shader.build();
         scene.init();
         menuP.init(18);
-        libP.init(16);
+        libP.init(14, true);
+        libP.onTab = [this](int t) {
+            if (t >= 0 && t < (int)libTabs.size()) settings.libTab = (int)libTabs[t];
+            saveSettings();
+            buildLibrary();
+        };
         folderP.init(16);
         netP.init(10);
         keypad.init();
@@ -192,6 +202,12 @@ struct App {
         // The HD core's own reticle shows its position, not where the game reads the shot,
         // so it's misleading; ours shows where you're really pointing.
         emu.setOption("swanstation_Controller_ShowCrosshair", "false");
+        // Genesis Plus GX (Master System / Genesis / Sega CD) and FCEUmm (NES): real light gun input,
+        // no core-drawn cursor (ours shows where you really point).
+        emu.setOption("genesis_plus_gx_gun_input", "lightgun");
+        emu.setOption("genesis_plus_gx_gun_cursor", "disabled");
+        emu.setOption("fceumm_zapper_mode", "clightgun");
+        emu.setOption("fceumm_show_crosshair", "disabled");
     }
 
     bool biosPresent() {
@@ -208,7 +224,8 @@ struct App {
     bool usingHd() { return settings.renderer == 1 && hdUsable(); }
 
     void rescan() {
-        games = settings.gamesDir.empty() ? std::vector<GameEntry>() : scanGames(settings.gamesDir);
+        marks.load(marksPath);
+        games = settings.gamesDir.empty() ? std::vector<GameEntry>() : scanGames(settings.gamesDir, cachePath, marks);
         LOGI("found %zu games in %s", games.size(), settings.gamesDir.c_str());
         buildLibrary();
         idleKey.clear();
@@ -279,7 +296,10 @@ struct App {
             uint64_t h = contentHash(games[i].path, size);
             if (h == st.gameHash && size == st.gameSize) {
                 GameEntry g = games[i];
+                resolveCore(g, st.core == "swanstation");
                 g.core = st.core;
+                current = g;
+                haveCurrent = true;
                 emu.setSystemDir(biosDir());
                 applyCoreOptions();
                 if (xr.headValid) standingHeight = xr.head.p.y;
@@ -292,21 +312,90 @@ struct App {
         emu.netRefuse("player 2 doesn't have the exact same copy of " + st.title);
     }
 
+    std::vector<System> libTabs;
+
     void buildLibrary() {
+        // Tabs: systems that have something to show.
+        int counts[(int)System::Count] = {};
+        for (auto& g : games)
+            if (settings.showAllGames || g.gunGame) counts[(int)g.system]++;
+        libTabs.clear();
+        std::vector<std::string> names;
+        for (int s = 0; s < (int)System::Count; ++s)
+            if (counts[s]) {
+                libTabs.push_back((System)s);
+                names.push_back(std::string(systemShort((System)s)) + " " + std::to_string(counts[s]));
+            }
+        int tab = 0;
+        for (size_t i = 0; i < libTabs.size(); ++i)
+            if ((int)libTabs[i] == settings.libTab) tab = (int)i;
+        libP.tabs = names;
+        libP.activeTab = tab;
+
         std::vector<PanelItem> items;
+        items.push_back({"Show all games", [this] { return std::string(settings.showAllGames ? "On" : "Gun games"); },
+                         [this](int) {
+                             settings.showAllGames = !settings.showAllGames;
+                             saveSettings();
+                             buildLibrary();
+                         }});
+        libIndex.clear();
         if (settings.gamesDir.empty()) {
             items.push_back({"Pick your games folder...", {}, [this](int) { openFolderBrowser(false); }});
-        } else if (games.empty()) {
-            items.push_back({"No games found in " + shortPath(settings.gamesDir), {}, {}});
+        } else if (libTabs.empty()) {
+            items.push_back({games.empty() ? "No games found in " + shortPath(settings.gamesDir)
+                                           : "No light gun games found - try Show all games", {}, {}});
             items.push_back({"Pick a different folder...", {}, [this](int) { openFolderBrowser(false); }});
             items.push_back({"Rescan", {}, [this](int) { rescan(); }});
         } else {
-            for (size_t i = 0; i < games.size(); ++i)
-                items.push_back({games[i].title, {}, [this, i](int) { loadGame(i); }});
+            System sys = libTabs[tab];
+            for (size_t i = 0; i < games.size(); ++i) {
+                const GameEntry& g = games[i];
+                if (g.system != sys || !(settings.showAllGames || g.gunGame)) continue;
+                // Left part of the row plays; the right part marks / unmarks it as a gun game.
+                items.push_back({g.title,
+                                 [this, i] {
+                                     const GameEntry& e = games[i];
+                                     if (e.gunGame) return std::string(gunName(e.gun)) + (e.marked ? "*" : "");
+                                     return std::string("+ gun");
+                                 },
+                                 [this, i](int side) {
+                                     if (side > 0 && (games[i].marked || !games[i].gunGame)) toggleMark(i);
+                                     else loadGame(i);
+                                 }});
+            }
         }
-        libP.title = "CHOOSE A GAME" + (games.empty() ? std::string() : " (" + std::to_string(games.size()) + ")");
-        libP.footer = "Games: " + shortPath(settings.gamesDir);
+        libP.title = "CHOOSE A GAME";
+        libP.footer = settings.showAllGames ? "Right side of a row: mark / unmark as a gun game"
+                                            : "Games: " + shortPath(settings.gamesDir);
         libP.setItems(std::move(items));
+    }
+
+    void toggleMark(size_t i) {
+        GameEntry& g = games[i];
+        if (g.marked) {
+            marks.marks.erase(g.path);
+            g.marked = false;
+            g.gunGame = false;  // (built-in list games never get here)
+        } else {
+            marks.marks[g.path] = g.gun;
+            g.marked = g.gunGame = true;
+        }
+        marks.save(marksPath);
+        buildLibrary();
+    }
+
+    // Calibration / settings profile of the game that's running.
+    int profileIdx() const {
+        if (!haveCurrent) return frameHw ? 1 : 0;
+        switch (current.system) {
+        case System::PS1: return current.core == "swanstation" ? 1 : 0;
+        case System::NES: return 2;
+        case System::MasterSystem: return 3;
+        case System::Genesis: return 4;
+        case System::SegaCD: return 5;
+        default: return 0;
+        }
     }
 
     void loadGame(size_t i) {
@@ -314,8 +403,15 @@ struct App {
         emu.setSystemDir(biosDir());
         if (xr.headValid) standingHeight = xr.head.p.y;
         GameEntry g = games[i];
-        if (g.core == "pcsx_rearmed" && usingHd()) g.core = "swanstation";
+        resolveCore(g, usingHd());
+        if (!emu.coreAvailable(g.core)) {
+            emu.setStatus(std::string("This build is missing the ") + systemName(g.system) + " emulator (" + g.core + ").");
+            closePanels();
+            return;
+        }
         lastGame = (int)i;
+        current = g;
+        haveCurrent = true;
         applyCoreOptions();
         if (online()) {
             if (!emu.netIsHost()) {
@@ -389,7 +485,7 @@ struct App {
             items.push_back({"Skip - use the built-in BIOS", {}, [this](int) { chooseFolder(""); }});
         } else {
             int n = storage::countGameFiles(browsePath);
-            items.push_back({"USE THIS FOLDER (" + std::to_string(n) + " game" + (n == 1 ? "" : "s") + ")", {},
+            items.push_back({"USE THIS FOLDER (" + std::to_string(n) + " light gun game" + (n == 1 ? "" : "s") + ")", {},
                              [this](int) { chooseFolder(browsePath); }});
         }
         if (browsePath != storage::kRoot && browsePath.size() > 1)
@@ -557,6 +653,23 @@ struct App {
             {"Laser sight", [&S, onOff] { return onOff(S.laser); }, toggle(settings.laser)},
             {"Gun angle", [&S] { return std::to_string(S.gunAngleDeg) + " deg"; },
              [this](int d) { settings.gunAngleDeg = std::clamp(settings.gunAngleDeg + d * 5, -30, 45); saveSettings(); }},
+            {"Gun type (this game)", [this] {
+                 return haveCurrent && emu.running() ? std::string(gunName(current.gun)) : std::string("-");
+             },
+             [this](int d) {
+                 if (!haveCurrent || !emu.running() || lastGame < 0 || lastGame >= (int)games.size()) return;
+                 auto guns = gunsFor(current.system);
+                 if (guns.size() < 2) return;
+                 int k = 0;
+                 for (size_t j = 0; j < guns.size(); ++j)
+                     if (guns[j] == current.gun) k = (int)j;
+                 Gun ng = guns[(k + d + guns.size()) % guns.size()];
+                 games[lastGame].gun = ng;
+                 games[lastGame].marked = games[lastGame].gunGame = true;
+                 marks.marks[games[lastGame].path] = ng;
+                 marks.save(marksPath);
+                 loadGame((size_t)lastGame);  // restart with the new gun plugged in
+             }},
             {"Calibrate aim", {}, [this](int) { startCalibration(); }},
             {"HD picture crop", [&S] {
                  const char* n[] = {"Overscan", "None", "Borders"};
@@ -564,14 +677,14 @@ struct App {
              },
              [this](int d) { settings.hdCrop = (settings.hdCrop + d + 3) % 3; applyCoreOptions(); saveSettings(); }},
             {"Aim calibration", [this] {
-                 int r = rendererIdx();
+                 int r = profileIdx();
                  char b[48];
                  std::snprintf(b, sizeof b, "x%.2f y%.2f", settings.calScaleX[r], settings.calScaleY[r]);
                  return std::string(b);
              },
              [this](int) {}},
             {"Reset aim calibration", {}, [this](int) {
-                 int r = rendererIdx();
+                 int r = profileIdx();
                  settings.calScaleX[r] = settings.calScaleY[r] = 1;
                  settings.calOffX[r] = settings.calOffY[r] = 0;
                  saveSettings();
@@ -667,7 +780,7 @@ struct App {
             emu.setStatus("Calibration didn't look right - try again from the menu.");
             return;
         }
-        int r = rendererIdx();
+        int r = profileIdx();
         settings.calScaleX[r] = sx;
         settings.calOffX[r] = ox;
         settings.calScaleY[r] = sy;
@@ -675,7 +788,8 @@ struct App {
         settings.gunconAdjustX = settings.gunconAdjustY = 0;
         saveSettings();
         char b[96];
-        std::snprintf(b, sizeof b, "Aim calibrated (%s): x%.2f y%.2f", r ? "HD" : "Classic", sx, sy);
+        const char* pn[] = {"PS1 Classic", "PS1 HD", "NES", "Master System", "Genesis", "Sega CD"};
+        std::snprintf(b, sizeof b, "Aim calibrated (%s): x%.2f y%.2f", pn[r], sx, sy);
         emu.setStatus(b);
         xr.haptic(1, 0.6f, 0.12f);
     }
@@ -893,7 +1007,7 @@ struct App {
         }
 
         InputFrame frame{};
-        if (active) active->hovered = -1;
+        if (active) { active->hovered = -1; active->hoveredTab = -1; }
         keypad.hovered = -1;
 
         for (int h = 0; h < 2; ++h) {
@@ -925,10 +1039,11 @@ struct App {
                 int side = 0;
                 float tHit = 0;
                 int row = active->pick(o, d, side, tHit);
-                if (row >= 0) {
+                if (row >= 0 || row <= Panel::kTabPick) {
                     s.pointing = true;
                     s.rayLen = tHit;
-                    active->hovered = row;
+                    if (row >= 0) active->hovered = row;
+                    else active->hoveredTab = Panel::kTabPick - row;
                     if (s.trigEdge || s.gripEdge) {
                         xr.haptic(h, 0.3f, 0.02f);
                         active->activate(row, side);  // may close or swap panels
@@ -959,7 +1074,7 @@ struct App {
                 s.hit = o + d * t;
                 s.rayLen = t;
                 g.offscreen = false;
-                int r = rendererIdx();
+                int r = profileIdx();
                 float su = settings.calScaleX[r] * u + settings.calOffX[r] + settings.gunconAdjustX * 0.02f;
                 float sv = settings.calScaleY[r] * v + settings.calOffY[r] - settings.gunconAdjustY * 0.02f;
                 // Pointing at the screen must never read as off-screen, even after calibration.

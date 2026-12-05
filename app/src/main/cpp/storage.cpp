@@ -95,7 +95,12 @@ std::string parent(const std::string& dir) {
     return dir.substr(0, s);
 }
 
-int countGameFiles(const std::string& dir) { return (int)scanGames(dir).size(); }
+int countGameFiles(const std::string& dir) {
+    GunMarks none;
+    int n = 0;
+    for (auto& g : scanGames(dir, "", none)) n += g.gunGame ? 1 : 0;
+    return n;
+}
 
 int countBiosFiles(const std::string& dir) {
     int n = 0;

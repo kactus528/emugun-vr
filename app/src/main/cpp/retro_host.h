@@ -164,6 +164,8 @@ private:
     InputFrame latest_{};
     bool latchTrigger_[2] = {}, latchReload_[2] = {}, latchA_[2] = {}, latchB_[2] = {};
     InputFrame cur_{};
+    int lgPlayer_[4] = {-1, -1, -1, -1};  // which player's gun each port reads
+    int lgNext_ = 0;
 
     AudioOut audio_;
     double resPhase_ = 0;

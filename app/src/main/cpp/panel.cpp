@@ -4,9 +4,10 @@
 
 static constexpr float kPixelSize = 0.00085f;  // meters per texel
 
-void Panel::init(int rowsPerPage) {
+void Panel::init(int rowsPerPage, bool withTabs) {
     rows_ = rowsPerPage;
-    texH_ = kHeaderH + rows_ * kRowH + kFooterH;
+    withTabs_ = withTabs;
+    texH_ = headerH() + rows_ * kRowH + kFooterH;
     canvas_ = Canvas(kWidth, texH_);
     tex_ = makeTexture(kWidth, texH_, true, true);
 }
@@ -44,14 +45,24 @@ int Panel::pick(const Vec3& o, const Vec3& d, int& side, float& tHit) const {
     tHit = t;
     float py = (1 - v) * 0.5f * texH_;
     float px = (u + 1) * 0.5f * kWidth;
-    int row = (int)std::floor((py - kHeaderH) / kRowH);
-    if (py < kHeaderH || row < 0 || row >= visibleRows()) return -1;
+    if (withTabs_ && !tabs.empty() && py >= kHeaderH && py < headerH()) {
+        int t = (int)(px / (kWidth / (float)tabs.size()));
+        return kTabPick - std::clamp(t, 0, (int)tabs.size() - 1);
+    }
+    int row = (int)std::floor((py - headerH()) / kRowH);
+    if (py < headerH() || row < 0 || row >= visibleRows()) return -1;
     bool nav = paged() && row == visibleRows() - 1;
     side = px < kWidth * (nav ? 0.5f : 0.6f) ? -1 : 1;
     return row;
 }
 
 void Panel::activate(int row, int side) {
+    if (row <= kTabPick) {
+        int t = kTabPick - row;
+        dirty_ = true;
+        if (onTab) onTab(t);
+        return;
+    }
     if (row < 0 || row >= visibleRows()) return;
     if (paged() && row == visibleRows() - 1) {
         page_ = (page_ + side + pageCount()) % pageCount();
@@ -77,7 +88,10 @@ void Panel::redraw() {
     std::vector<std::string> vals;
     for (auto& it : items_) vals.push_back(it.value ? it.value() : std::string());
     vals.push_back(std::to_string(page_));
-    if (!dirty_ && vals == lastValues_ && hovered == lastHovered_) return;
+    std::string tabKey = std::to_string(activeTab) + ":" + std::to_string(hoveredTab);
+    for (auto& t : tabs) tabKey += "|" + t;
+    if (!dirty_ && vals == lastValues_ && hovered == lastHovered_ && tabKey == lastTabs_) return;
+    lastTabs_ = tabKey;
     dirty_ = false;
     lastValues_ = vals;
     lastHovered_ = hovered;
@@ -88,10 +102,21 @@ void Panel::redraw() {
     c.fillRect(0, 0, kWidth, kHeaderH, 0x1d2639);
     c.text(20, 20, fit(title, (kWidth - 40) / 24, true), 3, 0xffc857, true);
 
+    if (withTabs_ && !tabs.empty()) {
+        int tw = kWidth / (int)tabs.size();
+        for (size_t i = 0; i < tabs.size(); ++i) {
+            int x = (int)i * tw;
+            bool act = (int)i == activeTab, hov = (int)i == hoveredTab;
+            c.fillRect(x + 3, kHeaderH + 4, tw - 6, kTabH - 8, act ? 0x3a5a8c : hov ? 0x2a3a5c : 0x1a2030);
+            if (act) c.fillRect(x + 3, kHeaderH + kTabH - 7, tw - 6, 3, 0xffc857);
+            std::string t = fit(tabs[i], (tw - 12) / 16, false);
+            c.text(x + (tw - Canvas::textWidth(t, 2)) / 2, kHeaderH + 15, t, 2, act ? 0xffffff : 0xaab4cc);
+        }
+    }
     int start = page_ * perPage();
     int n = visibleRows();
     for (int i = 0; i < n; ++i) {
-        int y = kHeaderH + i * kRowH;
+        int y = headerH() + i * kRowH;
         bool hov = i == hovered;
         bool nav = paged() && i == n - 1;
         c.fillRect(8, y + 3, kWidth - 16, kRowH - 6, hov ? 0x34476e : (i % 2 ? 0x171c29 : 0x1a2030));
@@ -109,7 +134,7 @@ void Panel::redraw() {
         if (!v.empty()) c.text(kWidth - 20 - Canvas::textWidth(v, 2), y + 14, v, 2, 0xffc857);
     }
     if (!footer.empty())
-        c.text(20, kHeaderH + rows_ * kRowH + 12, fit(footer, (kWidth - 40) / 16, false), 2, 0x8fa0c0);
+        c.text(20, headerH() + rows_ * kRowH + 12, fit(footer, (kWidth - 40) / 16, false), 2, 0x8fa0c0);
     uploadTextureRGBA(tex_, kWidth, texH_, c.px.data());
 }
 
