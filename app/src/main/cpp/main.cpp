@@ -674,7 +674,7 @@ struct App {
         c.clear(0x10131c);
         c.frameRect(0, 0, 1024, 96, 3, 0xffc857);
         std::string a = "AIM CALIBRATION - marker " + std::to_string(calStep) + " of 2";
-        std::string b = calHaveShot ? "Now point at where the GAME's hit mark (X, hole, spark) appeared"
+        std::string b = calHaveShot ? "Now point the LEFT controller at the GAME's hit mark or cursor"
                                     : "Aim at the centre of the yellow marker and shoot once.";
         std::string d = calHaveShot ? "and press the LEFT trigger.   Left Menu button cancels."
                                     : "(Right trigger.)   Left Menu button cancels.";
@@ -904,7 +904,20 @@ struct App {
                 }
                 continue;
             }
-            if (moveScreen || !isGun || (calStep && h == 0)) continue;
+            if (calStep && h == 0) {
+                // Calibration step 2: the left controller points at the game's hit mark,
+                // so the right gun never has to move or fire again.
+                float t, u, v;
+                if (calHaveShot && screen.hit(o, d, t, u, v)) {
+                    calRawValid = true;
+                    calRawU = u;
+                    calRawV = v;
+                    s.pointing = true;
+                    s.rayLen = t;
+                }
+                continue;
+            }
+            if (moveScreen || !isGun) continue;
 
             GunState& g = frame.gun[port];
             float t, u, v;
@@ -920,9 +933,6 @@ struct App {
                 g.x = (int16_t)(std::clamp(su, -0.97f, 0.97f) * 32767.0f);
                 g.y = (int16_t)(std::clamp(-sv, -0.97f, 0.97f) * 32767.0f);
                 if (calStep && h == 1) {
-                    calRawValid = true;
-                    calRawU = u;
-                    calRawV = v;
                     if (s.trigEdge && !calHaveShot) {
                         calHaveShot = true;  // what we sent for this shot
                         calShotU = su;
