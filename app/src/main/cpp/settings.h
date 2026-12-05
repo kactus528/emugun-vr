@@ -10,8 +10,11 @@ struct Settings {
     bool crosshair = true;
     bool laser = false;
     int gunAngleDeg = 0;
-    int gunconAdjustX = 0;
+    int gunconAdjustX = 0;        // fine trim, percent of screen width
     int gunconAdjustY = 0;
+    // Aim calibration per renderer [0 classic, 1 HD]: sent = scale * aimed + offset (screen units -1..1)
+    float calScaleX[2] = {1, 1}, calOffX[2] = {0, 0};
+    float calScaleY[2] = {1, 1}, calOffY[2] = {0, 0};
     // Cover / pedal (Time Crisis)
     bool physicalDuck = false;
     int duckDepthCm = 22;

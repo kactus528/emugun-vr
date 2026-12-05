@@ -25,6 +25,14 @@ void Settings::load(const std::string& path) {
         else if (k == "gunAngleDeg") gunAngleDeg = i;
         else if (k == "gunconAdjustX") gunconAdjustX = i;
         else if (k == "gunconAdjustY") gunconAdjustY = i;
+        else if (k.rfind("cal", 0) == 0 && k.size() > 4) {
+            int r = k.back() == '1' ? 1 : 0;
+            std::string n = k.substr(0, k.size() - 1);
+            if (n == "calScaleX") calScaleX[r] = fl;
+            else if (n == "calOffX") calOffX[r] = fl;
+            else if (n == "calScaleY") calScaleY[r] = fl;
+            else if (n == "calOffY") calOffY[r] = fl;
+        }
         else if (k == "physicalDuck") physicalDuck = i;
         else if (k == "duckDepthCm") duckDepthCm = i;
         else if (k == "coverButton") coverButton = i;
@@ -58,6 +66,9 @@ void Settings::save(const std::string& path) const {
     std::fprintf(f, "gamesDir=%s\nbiosDir=%s\n", gamesDir.c_str(), biosDir.c_str());
     std::fprintf(f, "player2Gun=%d\ncrosshair=%d\nlaser=%d\ngunAngleDeg=%d\n", player2Gun, crosshair, laser, gunAngleDeg);
     std::fprintf(f, "gunconAdjustX=%d\ngunconAdjustY=%d\n", gunconAdjustX, gunconAdjustY);
+    for (int r = 0; r < 2; ++r)
+        std::fprintf(f, "calScaleX%d=%.5f\ncalOffX%d=%.5f\ncalScaleY%d=%.5f\ncalOffY%d=%.5f\n", r, calScaleX[r], r,
+                     calOffX[r], r, calScaleY[r], r, calOffY[r]);
     std::fprintf(f, "physicalDuck=%d\nduckDepthCm=%d\ncoverButton=%d\ncoverHoldToHide=%d\n", physicalDuck,
                  duckDepthCm, coverButton, coverHoldToHide);
     std::fprintf(f, "screenX=%.3f\nscreenY=%.3f\nscreenZ=%.3f\nscreenYaw=%.2f\nscreenWidth=%.2f\n", screenX, screenY,

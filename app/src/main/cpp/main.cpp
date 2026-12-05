@@ -84,6 +84,14 @@ struct App {
     std::string idleKey;
     double grantAcc = 0;
 
+    // Aim calibration wizard: 0 off, 1 first marker, 2 second marker
+    int calStep = 0;
+    float calSentU[2] = {}, calSentV[2] = {};
+    GLuint calTex = 0;
+    std::string calKey;
+    static constexpr float kCalU[2] = {-0.6f, 0.6f}, kCalV[2] = {0.6f, -0.6f};  // top-left, bottom-right
+    int rendererIdx() const { return frameHw ? 1 : 0; }
+
     // Move-screen mode
     bool moveScreen = false;
     float moveDist = 2.4f;
@@ -138,8 +146,10 @@ struct App {
     void applyCoreOptions() {
         const Settings& S = settings;
         // Classic (PCSX ReARMed)
-        emu.setOption("pcsx_rearmed_gunconadjustx", std::to_string(S.gunconAdjustX));
-        emu.setOption("pcsx_rearmed_gunconadjusty", std::to_string(S.gunconAdjustY));
+        emu.setOption("pcsx_rearmed_gunconadjustx", "0");
+        emu.setOption("pcsx_rearmed_gunconadjusty", "0");
+        // Show the game's own idea of the aim point while calibrating (Classic core).
+        emu.setOption("pcsx_rearmed_crosshair1", calStep ? "white" : "disabled");
         emu.setOption("pcsx_rearmed_neon_enhancement_enable", S.resScale >= 2 ? "enabled" : "disabled");
         emu.setOption("pcsx_rearmed_dithering", S.trueColor ? "disabled" : "enabled");
         // HD (SwanStation)
@@ -440,10 +450,18 @@ struct App {
             {"Laser sight", [&S, onOff] { return onOff(S.laser); }, toggle(settings.laser)},
             {"Gun angle", [&S] { return std::to_string(S.gunAngleDeg) + " deg"; },
              [this](int d) { settings.gunAngleDeg = std::clamp(settings.gunAngleDeg + d * 5, -30, 45); saveSettings(); }},
+            {"Calibrate aim (2 points)", {}, [this](int) { startCalibration(); }},
+            {"Reset aim calibration", {}, [this](int) {
+                 int r = rendererIdx();
+                 settings.calScaleX[r] = settings.calScaleY[r] = 1;
+                 settings.calOffX[r] = settings.calOffY[r] = 0;
+                 saveSettings();
+                 emu.setStatus("Aim calibration reset");
+             }},
             {"Aim trim X", [&S] { return std::to_string(S.gunconAdjustX) + "%"; },
-             [this](int d) { settings.gunconAdjustX = std::clamp(settings.gunconAdjustX + d, -40, 40); applyCoreOptions(); saveSettings(); }},
+             [this](int d) { settings.gunconAdjustX = std::clamp(settings.gunconAdjustX + d, -40, 40); saveSettings(); }},
             {"Aim trim Y", [&S] { return std::to_string(S.gunconAdjustY) + "%"; },
-             [this](int d) { settings.gunconAdjustY = std::clamp(settings.gunconAdjustY + d, -40, 40); applyCoreOptions(); saveSettings(); }},
+             [this](int d) { settings.gunconAdjustY = std::clamp(settings.gunconAdjustY + d, -40, 40); saveSettings(); }},
             {"Duck to take cover", [&S, onOff] { return onOff(S.physicalDuck); },
              [this](int) {
                  settings.physicalDuck = !settings.physicalDuck;
@@ -471,6 +489,80 @@ struct App {
         menuP.title = "EMUGUN VR";
         menuP.footer = "Trigger picks. Left/right half of a row: - / +";
         menuP.setItems(std::move(items));
+    }
+
+    // ---- aim calibration ---------------------------------------------------
+    // The game may stretch the gun's range differently from the picture. The player lines the
+    // game's own crosshair (or bullet hole) up with two markers; from where the gun was really
+    // pointing we solve a per-axis scale + offset for this renderer.
+    void startCalibration() {
+        closePanels();
+        if (!emu.running()) {
+            emu.setStatus("Start a game first (its gun calibration screen works well), then calibrate.");
+            return;
+        }
+        calStep = 1;
+        calKey.clear();
+        applyCoreOptions();
+    }
+
+    void calibrationConfirm(float sentU, float sentV) {
+        int i = calStep - 1;
+        calSentU[i] = sentU;
+        calSentV[i] = sentV;
+        if (calStep == 1) {
+            calStep = 2;
+            calKey.clear();
+            return;
+        }
+        calStep = 0;
+        applyCoreOptions();
+        // Game position = a * sent + b; we want sent = (aimed - b) / a.
+        auto solve = [](float s0, float s1, float t0, float t1, float& scale, float& off) {
+            float ds = s1 - s0;
+            if (std::fabs(ds) < 0.2f) return false;
+            float a = (t1 - t0) / ds;
+            float b = t0 - a * s0;
+            if (a < 0.4f || a > 2.5f) return false;
+            scale = 1.0f / a;
+            off = -b / a;
+            return true;
+        };
+        float sx, ox, sy, oy;
+        bool okX = solve(calSentU[0], calSentU[1], kCalU[0], kCalU[1], sx, ox);
+        bool okY = solve(calSentV[0], calSentV[1], kCalV[0], kCalV[1], sy, oy);
+        if (!okX || !okY) {
+            emu.setStatus("Calibration didn't look right - try again from the menu.");
+            return;
+        }
+        int r = rendererIdx();
+        settings.calScaleX[r] = sx;
+        settings.calOffX[r] = ox;
+        settings.calScaleY[r] = sy;
+        settings.calOffY[r] = oy;
+        settings.gunconAdjustX = settings.gunconAdjustY = 0;
+        saveSettings();
+        char b[96];
+        std::snprintf(b, sizeof b, "Aim calibrated (%s): scale %.2f x %.2f", r ? "HD" : "Classic", sx, sy);
+        emu.setStatus(b);
+        xr.haptic(1, 0.6f, 0.12f);
+    }
+
+    void updateCalibrationText() {
+        std::string key = std::to_string(calStep);
+        if (key == calKey) return;
+        calKey = key;
+        if (!calTex) calTex = makeTexture(1024, 96, true, true);
+        Canvas c(1024, 96);
+        c.clear(0x10131c);
+        c.frameRect(0, 0, 1024, 96, 3, 0xffc857);
+        std::string a = "AIM CALIBRATION - marker " + std::to_string(calStep) + " of 2";
+        std::string b = "Move the gun until the GAME's crosshair (or your shot) sits on the yellow marker,";
+        std::string d = "then press the LEFT trigger.   Left Menu button cancels.";
+        c.text((1024 - Canvas::textWidth(a, 2)) / 2, 12, a, 2, 0xffc857);
+        c.text((1024 - Canvas::textWidth(b, 1) * 3 / 2) / 2, 44, b, 1, 0xffffff);
+        c.text((1024 - Canvas::textWidth(d, 1)) / 2, 66, d, 1, 0xffffff);
+        uploadTextureRGBA(calTex, 1024, 96, c.px.data());
     }
 
     // ---- idle screen ------------------------------------------------------
@@ -599,6 +691,7 @@ struct App {
         bool menuBtn = xr.hands[0].menu;
         if (menuBtn && !hands[0].menu) {
             if (active) closePanels();
+            else if (calStep) { calStep = 0; applyCoreOptions(); }
             else if (moveScreen) moveScreen = false;
             else openPanel(menuP);
         }
@@ -671,7 +764,7 @@ struct App {
                 }
                 continue;
             }
-            if (moveScreen || !isGun) continue;
+            if (moveScreen || !isGun || (calStep && h == 0)) continue;
 
             GunState& g = frame.gun[port];
             float t, u, v;
@@ -680,8 +773,12 @@ struct App {
                 s.hit = o + d * t;
                 s.rayLen = t;
                 g.offscreen = false;
-                g.x = (int16_t)std::clamp(u * 32767.0f, -32767.0f, 32767.0f);
-                g.y = (int16_t)std::clamp(-v * 32767.0f, -32767.0f, 32767.0f);
+                int r = rendererIdx();
+                float su = settings.calScaleX[r] * u + settings.calOffX[r] + settings.gunconAdjustX * 0.02f;
+                float sv = settings.calScaleY[r] * v + settings.calOffY[r] - settings.gunconAdjustY * 0.02f;
+                g.x = (int16_t)std::clamp(su * 32767.0f, -32767.0f, 32767.0f);
+                g.y = (int16_t)std::clamp(-sv * 32767.0f, -32767.0f, 32767.0f);
+                if (calStep && h == 1 && hands[0].trigEdge) calibrationConfirm(su, sv);
             } else {
                 g.offscreen = true;
             }
@@ -714,6 +811,7 @@ struct App {
         if (!emu.running()) haveFrame = false;
 
         updateIdleScreen();
+        if (calStep) updateCalibrationText();
         if (active) active->redraw();
     }
 
@@ -813,6 +911,23 @@ struct App {
             }
         }
 
+        if (calStep) {
+            int i = calStep - 1;
+            Vec3 c = r.center + r.right * (kCalU[i] * r.hw) + r.up * (kCalV[i] * r.hh) + r.normal * 0.006f;
+            Color y = srgb(0xffc857);
+            float k = r.hw * 0.06f;
+            drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, k * 2.2f, k * 0.25f, 1), 0, 1, y);
+            drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, k * 0.25f, k * 2.2f, 1), 0, 1, y);
+            for (int e = 0; e < 4; ++e) {  // square ring
+                Vec3 off = (e < 2 ? r.up : r.right) * ((e % 2 ? -1.0f : 1.0f) * k * 0.6f);
+                bool horiz = e < 2;
+                drawMesh(scene.unitQuad, vp,
+                         basisMat(c + off, r.right, r.up, r.normal, horiz ? k * 1.3f : k * 0.12f, horiz ? k * 0.12f : k * 1.3f, 1),
+                         0, 1, y);
+            }
+            Vec3 tc = r.center + r.up * (r.hh + r.hw * 0.08f);
+            drawMesh(scene.unitQuad, vp, basisMat(tc, r.right, r.up, r.normal, r.hw * 1.4f, r.hw * 0.13f, 1), calTex);
+        }
         if (active) drawMesh(active->quad, vp, Mat4::identity(), active->texture());
     }
 };

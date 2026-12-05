@@ -37,7 +37,13 @@ You can change either folder later in the menu.
 
 **Time Crisis-style cover.** Turn on **Duck to take cover** in the menu. When you duck, the app presses the cover button. Stand normally and choose **Set standing height** first. If the game does the opposite of what you expect, change **Ducking presses it**.
 
-**Aiming.** Use **Gun angle** to change how the barrel points relative to your controller. If shots land off target even after the game's own calibration screen, adjust **Aim trim X / Y**.
+**Aiming.** Use **Gun angle** to change how the barrel points relative to your controller.
+
+If shots drift off target toward the edges, run **Calibrate aim (2 points)** from the menu during a game (its gun calibration screen is ideal):
+1. Two yellow markers appear on the screen, one after the other.
+2. For each one, move the gun until the *game's* crosshair (or your bullet hole) sits on the marker, then press the **left trigger**.
+
+The correction is saved separately for HD and Classic. **Aim trim X / Y** are fine nudges on top of it.
 
 ## The screen
 
