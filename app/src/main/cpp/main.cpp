@@ -87,6 +87,8 @@ struct App {
     // Aim calibration wizard: 0 off, 1 first marker, 2 second marker
     int calStep = 0;
     float calSentU[2] = {}, calSentV[2] = {};
+    bool calHaveShot = false;
+    float calShotU = 0, calShotV = 0;
     GLuint calTex = 0;
     std::string calKey;
     static constexpr float kCalU[2] = {-0.6f, 0.6f}, kCalV[2] = {0.6f, -0.6f};  // top-left, bottom-right
@@ -149,7 +151,7 @@ struct App {
         emu.setOption("pcsx_rearmed_gunconadjustx", "0");
         emu.setOption("pcsx_rearmed_gunconadjusty", "0");
         // Show the game's own idea of the aim point while calibrating (Classic core).
-        emu.setOption("pcsx_rearmed_crosshair1", calStep ? "white" : "disabled");
+        emu.setOption("pcsx_rearmed_crosshair1", "disabled");
         emu.setOption("pcsx_rearmed_neon_enhancement_enable", S.resScale >= 2 ? "enabled" : "disabled");
         emu.setOption("pcsx_rearmed_dithering", S.trueColor ? "disabled" : "enabled");
         // HD (SwanStation)
@@ -166,8 +168,9 @@ struct App {
         const char* crops[] = {"Overscan", "None", "Borders"};
         emu.setOption("swanstation_Display_CropMode", crops[std::clamp(S.hdCrop, 0, 2)]);
         emu.setOption("swanstation_Display_ShowOSDMessages", "false");
-        // One crosshair only: the HD core draws its own inside the picture.
-        emu.setOption("swanstation_Controller_ShowCrosshair", S.crosshair ? "true" : "false");
+        // The HD core's own reticle shows its position, not where the game reads the shot,
+        // so it's misleading; ours shows where you're really pointing.
+        emu.setOption("swanstation_Controller_ShowCrosshair", "false");
     }
 
     bool biosPresent() {
@@ -516,6 +519,7 @@ struct App {
             return;
         }
         calStep = 1;
+        calHaveShot = false;
         calKey.clear();
         applyCoreOptions();
     }
@@ -526,7 +530,9 @@ struct App {
         calSentV[i] = sentV;
         if (calStep == 1) {
             calStep = 2;
+            calHaveShot = false;
             calKey.clear();
+            xr.haptic(0, 0.4f, 0.05f);
             return;
         }
         calStep = 0;
@@ -571,8 +577,8 @@ struct App {
         c.clear(0x10131c);
         c.frameRect(0, 0, 1024, 96, 3, 0xffc857);
         std::string a = "AIM CALIBRATION - marker " + std::to_string(calStep) + " of 2";
-        std::string b = "Move the gun until the GAME's crosshair (or your shot) sits on the yellow marker,";
-        std::string d = "then press the LEFT trigger.   Left Menu button cancels.";
+        std::string b = "Shoot at the yellow marker. Adjust and shoot again until the GAME's hit mark lands on it,";
+        std::string d = "then press the LEFT trigger to accept that last shot.   Left Menu button cancels.";
         c.text((1024 - Canvas::textWidth(a, 2)) / 2, 12, a, 2, 0xffc857);
         c.text((1024 - Canvas::textWidth(b, 1) * 3 / 2) / 2, 44, b, 1, 0xffffff);
         c.text((1024 - Canvas::textWidth(d, 1)) / 2, 66, d, 1, 0xffffff);
@@ -793,7 +799,11 @@ struct App {
                 // Pointing at the screen must never read as off-screen, even after calibration.
                 g.x = (int16_t)(std::clamp(su, -0.97f, 0.97f) * 32767.0f);
                 g.y = (int16_t)(std::clamp(-sv, -0.97f, 0.97f) * 32767.0f);
-                if (calStep && h == 1 && hands[0].trigEdge) calibrationConfirm(su, sv);
+                if (calStep && h == 1 && s.trigEdge) {
+                    calHaveShot = true;
+                    calShotU = su;
+                    calShotV = sv;
+                }
             } else {
                 g.offscreen = true;
             }
@@ -803,6 +813,9 @@ struct App {
             g.auxB = in.secondary;
             if (s.trigEdge && emu.running()) xr.haptic(h, 0.55f, 0.04f);
         }
+
+        // Left trigger accepts the most recent shot for the current marker.
+        if (calStep && hands[0].trigEdge && calHaveShot) calibrationConfirm(calShotU, calShotV);
 
         if (settings.physicalDuck && emu.running() && xr.headValid) {
             bool ducking = xr.head.p.y < standingHeight - settings.duckDepthCm / 100.0f;
@@ -919,7 +932,7 @@ struct App {
                 drawMesh(scene.unitBox, vp, beam, 0, 1,
                          s.pointing ? srgb(0xffffff) : moving ? srgb(0xffc857) : srgb(0xff3030));
             }
-            if (isGun && settings.crosshair && !frameHw && s.gunOnScreen && !active && !moveScreen) {
+            if (isGun && settings.crosshair && s.gunOnScreen && !active && !moveScreen) {
                 Vec3 c = s.hit + r.normal * 0.004f;
                 drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, 0.04f, 0.006f, 1), 0, 1, pc);
                 drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, 0.006f, 0.04f, 1), 0, 1, pc);

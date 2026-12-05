@@ -41,7 +41,7 @@ You can change either folder later in the menu.
 
 If shots drift off target toward the edges, run **Calibrate aim (2 points)** from the menu during a game (its gun calibration screen is ideal):
 1. Two yellow markers appear on the screen, one after the other.
-2. For each one, move the gun until the *game's* crosshair (or your bullet hole) sits on the marker, then press the **left trigger**.
+2. For each one, shoot at it. Adjust and shoot again until the *game's* hit mark (bullet hole, X, spark) lands on the marker, then press the **left trigger** to accept that last shot.
 
 The correction is saved separately for HD and Classic. **Aim trim X / Y** are fine nudges on top of it.
 
