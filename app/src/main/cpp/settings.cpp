@@ -50,6 +50,7 @@ void Settings::load(const std::string& path) {
         else if (k == "trueColor") trueColor = i;
         else if (k == "msaa") msaa = i;
         else if (k == "screenFilter") screenFilter = i;
+        else if (k == "hdCrop") hdCrop = i;
         else if (k == "floorGrid") floorGrid = i;
         else if (k == "refreshRate2") refreshRate = i;
         else if (k == "stickMove") stickMove = i;
@@ -75,6 +76,7 @@ void Settings::save(const std::string& path) const {
                  screenZ, screenYaw, screenWidth);
     std::fprintf(f, "renderer=%d\nresScale=%d\npgxp=%d\ntexFilter=%d\ntrueColor=%d\nmsaa=%d\nscreenFilter=%d\n",
                  renderer, resScale, pgxp, texFilter, trueColor, msaa, screenFilter);
+    std::fprintf(f, "hdCrop=%d\n", hdCrop);
     std::fprintf(f, "scanlines2=%d\nfloorGrid=%d\nrefreshRate2=%d\n", scanlines, floorGrid, refreshRate);
     std::fprintf(f, "stickMove=%d\nmoveSpeed=%.2f\nsnapTurnDeg=%d\n", stickMove, moveSpeed, snapTurnDeg);
     std::fclose(f);

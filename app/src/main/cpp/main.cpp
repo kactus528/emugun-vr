@@ -163,6 +163,8 @@ struct App {
         emu.setOption("swanstation_GPU_TrueColor", S.trueColor ? "true" : "false");
         emu.setOption("swanstation_GPU_MSAA", std::to_string(S.msaa == 4 ? 4 : S.msaa == 2 ? 2 : 1));
         emu.setOption("swanstation_Display_AspectRatio", "4:3");
+        const char* crops[] = {"Overscan", "None", "Borders"};
+        emu.setOption("swanstation_Display_CropMode", crops[std::clamp(S.hdCrop, 0, 2)]);
         emu.setOption("swanstation_Display_ShowOSDMessages", "false");
         // One crosshair only: the HD core draws its own inside the picture.
         emu.setOption("swanstation_Controller_ShowCrosshair", S.crosshair ? "true" : "false");
@@ -451,6 +453,18 @@ struct App {
             {"Gun angle", [&S] { return std::to_string(S.gunAngleDeg) + " deg"; },
              [this](int d) { settings.gunAngleDeg = std::clamp(settings.gunAngleDeg + d * 5, -30, 45); saveSettings(); }},
             {"Calibrate aim (2 points)", {}, [this](int) { startCalibration(); }},
+            {"HD picture crop", [&S] {
+                 const char* n[] = {"Overscan", "None", "Borders"};
+                 return std::string(n[std::clamp(S.hdCrop, 0, 2)]);
+             },
+             [this](int d) { settings.hdCrop = (settings.hdCrop + d + 3) % 3; applyCoreOptions(); saveSettings(); }},
+            {"Aim calibration", [this] {
+                 int r = rendererIdx();
+                 char b[48];
+                 std::snprintf(b, sizeof b, "x%.2f y%.2f", settings.calScaleX[r], settings.calScaleY[r]);
+                 return std::string(b);
+             },
+             [this](int) {}},
             {"Reset aim calibration", {}, [this](int) {
                  int r = rendererIdx();
                  settings.calScaleX[r] = settings.calScaleY[r] = 1;
@@ -523,7 +537,7 @@ struct App {
             if (std::fabs(ds) < 0.2f) return false;
             float a = (t1 - t0) / ds;
             float b = t0 - a * s0;
-            if (a < 0.4f || a > 2.5f) return false;
+            if (a < 0.7f || a > 1.45f) return false;  // anything outside this was a mis-click
             scale = 1.0f / a;
             off = -b / a;
             return true;
@@ -776,8 +790,9 @@ struct App {
                 int r = rendererIdx();
                 float su = settings.calScaleX[r] * u + settings.calOffX[r] + settings.gunconAdjustX * 0.02f;
                 float sv = settings.calScaleY[r] * v + settings.calOffY[r] - settings.gunconAdjustY * 0.02f;
-                g.x = (int16_t)std::clamp(su * 32767.0f, -32767.0f, 32767.0f);
-                g.y = (int16_t)std::clamp(-sv * 32767.0f, -32767.0f, 32767.0f);
+                // Pointing at the screen must never read as off-screen, even after calibration.
+                g.x = (int16_t)(std::clamp(su, -0.97f, 0.97f) * 32767.0f);
+                g.y = (int16_t)(std::clamp(-sv, -0.97f, 0.97f) * 32767.0f);
                 if (calStep && h == 1 && hands[0].trigEdge) calibrationConfirm(su, sv);
             } else {
                 g.offscreen = true;

@@ -31,6 +31,7 @@ struct Settings {
     bool trueColor = true;        // no dithering / colour banding
     int msaa = 1;                 // HD: 1 (off), 2, 4
     int screenFilter = 0;         // 0 smooth, 1 sharp pixels, 2 sharpen, 3 CRT
+    int hdCrop = 0;               // HD: 0 overscan, 1 none, 2 borders
     bool scanlines = false;
     bool floorGrid = false;
     int refreshRate = 0;          // 0 = auto (120 Hz when available: each game frame shows exactly twice)
