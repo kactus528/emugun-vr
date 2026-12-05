@@ -154,6 +154,8 @@ struct App {
         emu.setOption("swanstation_GPU_MSAA", std::to_string(S.msaa == 4 ? 4 : S.msaa == 2 ? 2 : 1));
         emu.setOption("swanstation_Display_AspectRatio", "4:3");
         emu.setOption("swanstation_Display_ShowOSDMessages", "false");
+        // One crosshair only: the HD core draws its own inside the picture.
+        emu.setOption("swanstation_Controller_ShowCrosshair", S.crosshair ? "true" : "false");
     }
 
     bool biosPresent() {
@@ -433,7 +435,8 @@ struct App {
              }},
             {"2nd gun (left hand)", [&S, onOff] { return onOff(S.player2Gun); },
              [this](int) { settings.player2Gun = !settings.player2Gun; emu.setPlayer2(settings.player2Gun); saveSettings(); }},
-            {"Crosshair", [&S, onOff] { return onOff(S.crosshair); }, toggle(settings.crosshair)},
+            {"Crosshair", [&S, onOff] { return onOff(S.crosshair); },
+             [this](int) { settings.crosshair = !settings.crosshair; applyCoreOptions(); saveSettings(); }},
             {"Laser sight", [&S, onOff] { return onOff(S.laser); }, toggle(settings.laser)},
             {"Gun angle", [&S] { return std::to_string(S.gunAngleDeg) + " deg"; },
              [this](int d) { settings.gunAngleDeg = std::clamp(settings.gunAngleDeg + d * 5, -30, 45); saveSettings(); }},
@@ -803,7 +806,7 @@ struct App {
                 drawMesh(scene.unitBox, vp, beam, 0, 1,
                          s.pointing ? srgb(0xffffff) : moving ? srgb(0xffc857) : srgb(0xff3030));
             }
-            if (isGun && settings.crosshair && s.gunOnScreen && !active && !moveScreen) {
+            if (isGun && settings.crosshair && !frameHw && s.gunOnScreen && !active && !moveScreen) {
                 Vec3 c = s.hit + r.normal * 0.004f;
                 drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, 0.04f, 0.006f, 1), 0, 1, pc);
                 drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, 0.006f, 0.04f, 1), 0, 1, pc);
