@@ -112,3 +112,86 @@ void Panel::redraw() {
         c.text(20, kHeaderH + rows_ * kRowH + 12, fit(footer, (kWidth - 40) / 16, false), 2, 0x8fa0c0);
     uploadTextureRGBA(tex_, kWidth, texH_, c.px.data());
 }
+
+// ---- Keypad -------------------------------------------------------------------
+
+static const char* kKeys[14] = {"1", "2", "3", "DEL", "4", "5", "6", ".", "7", "8", "9", "0", "Cancel", "Join"};
+static constexpr int kTop = 110, kBtnH = 76;
+
+static void keyRect(int i, int& x, int& y, int& w, int& h) {
+    h = kBtnH - 10;
+    if (i < 12) {
+        int col = i % 4, row = i / 4;
+        w = (Keypad::kW - 20) / 4 - 10;
+        x = 15 + col * ((Keypad::kW - 20) / 4);
+        y = kTop + row * kBtnH;
+    } else {
+        w = (Keypad::kW - 20) / 2 - 10;
+        x = 15 + (i - 12) * ((Keypad::kW - 20) / 2);
+        y = kTop + 3 * kBtnH;
+    }
+}
+
+void Keypad::init() {
+    canvas_ = Canvas(kW, kH);
+    tex_ = makeTexture(kW, kH, true, true);
+}
+
+void Keypad::placeInFront(const Vec3& headPos, const Vec3& headForward, float dist) {
+    Vec3 f = normalize(Vec3(headForward.x, 0, headForward.z));
+    if (length(f) < 0.1f) f = Vec3(0, 0, -1);
+    Vec3 c = headPos + f * dist;
+    c.y = headPos.y - 0.12f;
+    rect = Rect3::facing(c, headPos - c, kW * 0.00085f / 2, kH * 0.00085f / 2);
+    MeshBuilder b;
+    b.quad(rect.center, rect.right * rect.hw, rect.up * rect.hh, {1, 1, 1}, 1);
+    quad.upload(b.v, b.idx);
+    dirty_ = true;
+}
+
+int Keypad::pick(const Vec3& o, const Vec3& d, float& tHit) const {
+    float t, u, v;
+    if (!open || !rect.hit(o, d, t, u, v)) return -1;
+    tHit = t;
+    int px = (int)((u + 1) * 0.5f * kW), py = (int)((1 - v) * 0.5f * kH);
+    for (int i = 0; i < 14; ++i) {
+        int x, y, w, h;
+        keyRect(i, x, y, w, h);
+        if (px >= x && px < x + w && py >= y && py < y + h) return i;
+    }
+    return -2;  // on the pad, not on a key
+}
+
+void Keypad::press(int i) {
+    if (i < 0 || i >= 14) return;
+    std::string k = kKeys[i];
+    if (k == "DEL") { if (!text.empty()) text.pop_back(); }
+    else if (k == "Cancel") open = false;
+    else if (k == "Join") { if (onJoin) onJoin(text); }
+    else if (text.size() < 15) text += k;
+    dirty_ = true;
+}
+
+void Keypad::redraw() {
+    if (!dirty_ && text == lastText_ && hovered == lastHovered_) return;
+    dirty_ = false;
+    lastText_ = text;
+    lastHovered_ = hovered;
+    Canvas& c = canvas_;
+    c.clear(0x10131c);
+    c.frameRect(0, 0, kW, kH, 2, 0x2b3650);
+    c.text(16, 12, "JOIN: HOST'S ADDRESS", 2, 0xffc857);
+    c.fillRect(15, 44, kW - 30, 52, 0x05070c);
+    c.frameRect(15, 44, kW - 30, 52, 2, 0x34476e);
+    std::string t = text.empty() ? "e.g. 192.168.1.20" : text;
+    c.text(28, 56, t, 3, text.empty() ? 0x55607a : 0xffffff);
+    for (int i = 0; i < 14; ++i) {
+        int x, y, w, h;
+        keyRect(i, x, y, w, h);
+        bool join = i == 13;
+        c.fillRect(x, y, w, h, i == hovered ? 0x34476e : (join ? 0x2e5a3a : 0x1d2639));
+        int sc = std::string(kKeys[i]).size() > 3 ? 2 : 3;
+        c.text(x + (w - Canvas::textWidth(kKeys[i], sc)) / 2, y + (h - 8 * sc) / 2, kKeys[i], sc, 0xffffff);
+    }
+    uploadTextureRGBA(tex_, kW, kH, c.px.data());
+}

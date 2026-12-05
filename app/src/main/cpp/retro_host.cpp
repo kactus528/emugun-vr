@@ -102,7 +102,12 @@ static void push(std::mutex& m, std::deque<std::function<void()>>& q, std::funct
 }
 
 void RetroHost::load(const GameEntry& g, bool p2) { push(cmdMutex_, cmds_, [this, g, p2] { doLoad(g, p2); }); }
-void RetroHost::unload() { push(cmdMutex_, cmds_, [this] { doUnload(); }); }
+void RetroHost::unload() {
+    push(cmdMutex_, cmds_, [this] {
+        if (netActive_) netEnd("Match ended");
+        doUnload();
+    });
+}
 void RetroHost::reset() {
     push(cmdMutex_, cmds_, [this] { if (loaded_ && core_) core_->reset(); });
 }
@@ -300,7 +305,7 @@ void RetroHost::doUnload() {
 void RetroHost::applyPorts() {
     if (!core_) return;
     core_->set_controller_port_device(0, game_.gunDevice);
-    core_->set_controller_port_device(1, player2_ ? game_.gunDevice : RETRO_DEVICE_NONE);
+    core_->set_controller_port_device(1, (player2_ || netGame_) ? game_.gunDevice : RETRO_DEVICE_NONE);
 }
 
 static std::string sramPath(const std::string& dir, const GameEntry& g) {
@@ -311,7 +316,7 @@ static std::string sramPath(const std::string& dir, const GameEntry& g) {
 }
 
 void RetroHost::saveSram() {
-    if (!loaded_ || !core_) return;
+    if (!loaded_ || !core_ || netGame_) return;
     void* d = core_->get_memory_data(RETRO_MEMORY_SAVE_RAM);
     size_t n = core_->get_memory_size(RETRO_MEMORY_SAVE_RAM);
     if (!d || !n) return;
@@ -325,6 +330,7 @@ void RetroHost::saveSram() {
 }
 
 void RetroHost::loadSram() {
+    if (netGame_) return;
     void* d = core_->get_memory_data(RETRO_MEMORY_SAVE_RAM);
     size_t n = core_->get_memory_size(RETRO_MEMORY_SAVE_RAM);
     if (!d || !n) return;
@@ -349,7 +355,8 @@ void RetroHost::threadMain() {
         }
         for (auto& f : todo) f();
 
-        if (!loaded_ || paused_) {
+        if (!loaded_ || (paused_ && !netActive_)) {
+            netPoll();
             pending_ = 0;
             std::this_thread::sleep_for(std::chrono::milliseconds(4));
             continue;
@@ -357,17 +364,28 @@ void RetroHost::threadMain() {
         if (audio_.disconnected.exchange(false)) audio_.start(audio_.sampleRate());
 
         if (pending_.load() <= 0) {
+            netPoll();
             std::this_thread::sleep_for(std::chrono::microseconds(500));
             continue;
         }
-        pending_.fetch_sub(1);
-        core_->run();
+        if (netActive_) {
+            netPoll();
+            if (!netStep()) {
+                std::this_thread::sleep_for(std::chrono::microseconds(300));
+                continue;
+            }
+            pending_.fetch_sub(1);
+        } else {
+            pending_.fetch_sub(1);
+            core_->run();
+        }
 
         if (clock::now() - lastSave > std::chrono::seconds(30)) {
             saveSram();
             lastSave = clock::now();
         }
     }
+    if (netActive_ || link_.open()) netEnd("");
     doUnload();
     destroyGl();
 }
@@ -714,6 +732,7 @@ void RetroHost::submitInput(const InputFrame& f) {
 }
 
 void RetroHost::inputPoll() {
+    if (netActive_) return;  // lockstep already filled cur_ for this frame
     std::lock_guard<std::mutex> l(inputMutex_);
     cur_ = latest_;
     for (int p = 0; p < 2; ++p) {
@@ -739,5 +758,372 @@ int16_t RetroHost::inputState(unsigned port, unsigned device, unsigned index, un
     case RETRO_DEVICE_ID_LIGHTGUN_AUX_B: return g.auxB;
     case RETRO_DEVICE_ID_LIGHTGUN_START: return g.start;
     default: return 0;
+    }
+}
+
+// ---- online play ---------------------------------------------------------
+// Both headsets run the same core on the same disc. Each frame's gun input is sent to the
+// other side; a frame only runs once both players' inputs for it are known. Inputs are
+// scheduled `delay_` frames ahead so the network round trip is hidden.
+
+void RetroHost::netSetStatus(const std::string& s) {
+    std::lock_guard<std::mutex> l(netMutex_);
+    netStatus_ = s;
+    LOGI("net: %s", s.c_str());
+}
+
+std::string RetroHost::netStatus() {
+    std::lock_guard<std::mutex> l(netMutex_);
+    return netStatus_;
+}
+
+bool RetroHost::netRemoteGun(GunState& g) {
+    std::lock_guard<std::mutex> l(netMutex_);
+    g = remoteGun_;
+    return remoteGunValid_ && netActive_;
+}
+
+void RetroHost::netHost() {
+    push(cmdMutex_, cmds_, [this] {
+        netEnd("");
+        std::string err;
+        if (!link_.host(net::kPort, err)) {
+            netSetStatus("Couldn't host: " + err);
+            return;
+        }
+        netState_ = NetState::Hosting;
+        lastRecv_ = net::nowMicros();
+        netSetStatus("Waiting for player 2 to join...");
+    });
+}
+
+void RetroHost::netJoin(const std::string& ip) {
+    push(cmdMutex_, cmds_, [this, ip] {
+        netEnd("");
+        std::string err;
+        if (!link_.join(ip, net::kPort, err)) {
+            netSetStatus("Couldn't join: " + err);
+            return;
+        }
+        netState_ = NetState::Connecting;
+        lastRecv_ = net::nowMicros();
+        lastResend_ = 0;
+        netSetStatus("Connecting to " + ip + "...");
+    });
+}
+
+void RetroHost::netLeave() { push(cmdMutex_, cmds_, [this] { netEnd("Left online play"); }); }
+
+void RetroHost::netStartGame(const GameEntry& g, uint64_t hash, uint64_t size) {
+    push(cmdMutex_, cmds_, [this, g, hash, size] {
+        if (netState_ != NetState::Lobby && netState_ != NetState::Playing && netState_ != NetState::Starting) return;
+        if (netActive_) { netActive_ = false; doUnload(); }
+        hostGame_ = g;
+        hostStart_.session = (uint32_t)(net::nowMicros() * 2654435761u) | 1u;
+        int ping = pingMs_.load();
+        hostStart_.delay = (uint8_t)std::clamp((int)std::ceil(ping / 2.0 / 16.7) + 2, 2, 10);
+        hostStart_.gameHash = hash;
+        hostStart_.gameSize = size;
+        hostStart_.core = g.core;
+        hostStart_.title = g.title;
+        netState_ = NetState::Starting;
+        lastResend_ = 0;
+        netSetStatus("Asking player 2 to load " + g.title + "...");
+    });
+}
+
+bool RetroHost::netTakeStart(net::StartInfo& out) {
+    std::lock_guard<std::mutex> l(netMutex_);
+    if (!startPending_) return false;
+    startPending_ = false;
+    out = guestStart_;
+    return true;
+}
+
+void RetroHost::netAccept(const GameEntry& g) {
+    push(cmdMutex_, cmds_, [this, g] {
+        net::StartInfo st;
+        {
+            std::lock_guard<std::mutex> l(netMutex_);
+            st = guestStart_;
+        }
+        session_ = st.session;
+        delay_ = st.delay;
+        netGame_ = true;
+        doLoad(g, false);
+        if (!loaded_) {
+            netGame_ = false;
+            link_.send(net::Link::reject("player 2 couldn't start the game"));
+            netState_ = NetState::Lobby;
+            return;
+        }
+        netBegin();
+        link_.send(net::Link::ready(session_));
+    });
+}
+
+void RetroHost::netRefuse(const std::string& why) {
+    push(cmdMutex_, cmds_, [this, why] {
+        link_.send(net::Link::reject(why));
+        netState_ = NetState::Lobby;
+        netSetStatus("Couldn't join the game: " + why);
+    });
+}
+
+void RetroHost::netBegin() {
+    localIn_.clear();
+    remoteIn_.clear();
+    myCsum_.clear();
+    theirCsum_.clear();
+    net::WireGun idle;  // off-screen, nothing pressed
+    for (uint32_t f = 0; f < delay_; ++f) localIn_[f] = remoteIn_[f] = idle;
+    netFrame_ = 0;
+    gotRemoteInput_ = false;
+    desync_ = false;
+    stallSince_ = 0;
+    {
+        std::lock_guard<std::mutex> l(inputMutex_);
+        for (int p = 0; p < 2; ++p) latchTrigger_[p] = latchReload_[p] = latchA_[p] = latchB_[p] = false;
+    }
+    applyPorts();
+    netActive_ = true;
+    netState_ = NetState::Playing;
+    netSetStatus(std::string("Online: ") + (netIsHost() ? "you are player 1" : "you are player 2") +
+                 " (delay " + std::to_string(delay_) + " frames)");
+}
+
+void RetroHost::netEnd(const std::string& why) {
+    bool was = netActive_;
+    netActive_ = false;
+    link_.close();
+    netState_ = NetState::Off;
+    {
+        std::lock_guard<std::mutex> l(netMutex_);
+        startPending_ = false;
+        remoteGunValid_ = false;
+    }
+    if (was && netGame_) {
+        // An online game used a blank memory card; don't keep playing it as if it were local.
+        doUnload();
+    }
+    netGame_ = false;
+    applyPorts();
+    if (!why.empty()) netSetStatus(why);
+}
+
+uint64_t RetroHost::ramHash() {
+    if (!core_) return 0;
+    auto* d = (const uint8_t*)core_->get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+    size_t n = core_->get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+    uint64_t h = 1469598103934665603ull;
+    for (size_t i = 0; d && i < n; ++i) h = (h ^ d[i]) * 1099511628211ull;
+    return h;
+}
+
+void RetroHost::netSendInputs(bool force) {
+    uint64_t now = net::nowMicros();
+    if (!force && now - lastSend_ < 8000) return;
+    lastSend_ = now;
+    if (localIn_.empty()) return;
+    uint32_t newest = localIn_.rbegin()->first;
+    uint32_t first = newest >= 31 ? newest - 31 : 0;
+    first = std::max(first, localIn_.begin()->first);
+    std::vector<net::WireGun> g;
+    for (uint32_t f = first; f <= newest; ++f) {
+        auto it = localIn_.find(f);
+        g.push_back(it != localIn_.end() ? it->second : net::WireGun());
+    }
+    link_.send(net::Link::input(session_, first, g));
+}
+
+bool RetroHost::netStep() {
+    auto rIt = remoteIn_.find(netFrame_);
+    auto lIt = localIn_.find(netFrame_);
+    if (rIt == remoteIn_.end() || lIt == localIn_.end()) {
+        uint64_t now = net::nowMicros();
+        if (!stallSince_) stallSince_ = now;
+        if (now - stallSince_ > 1500000) netSetStatus("Waiting for the other player...");
+        netSendInputs(false);
+        return false;
+    }
+    if (stallSince_ && net::nowMicros() - stallSince_ > 1500000)
+        netSetStatus(std::string("Online: ") + (netIsHost() ? "you are player 1" : "you are player 2"));
+    stallSince_ = 0;
+
+    // Schedule this headset's current gun state for a frame `delay_` ahead.
+    GunState mine;
+    {
+        std::lock_guard<std::mutex> l(inputMutex_);
+        mine = latest_.gun[0];
+        mine.trigger |= latchTrigger_[0];
+        mine.reload |= latchReload_[0];
+        mine.auxA |= latchA_[0];
+        mine.auxB |= latchB_[0];
+        latchTrigger_[0] = latchReload_[0] = latchA_[0] = latchB_[0] = false;
+    }
+    localIn_[netFrame_ + delay_] = net::WireGun::from(mine);
+    netSendInputs(true);
+
+    GunState local = lIt->second.to(), remote = rIt->second.to();
+    bool host = netIsHost();
+    cur_.gun[0] = host ? local : remote;
+    cur_.gun[1] = host ? remote : local;
+    {
+        std::lock_guard<std::mutex> l(netMutex_);
+        remoteGun_ = remote;
+        remoteGunValid_ = true;
+    }
+    core_->run();
+
+    uint32_t f = netFrame_++;
+    if (f > 0 && f % 120 == 0) {
+        uint64_t h = ramHash();
+        myCsum_[f] = h;
+        link_.send(net::Link::checksum(session_, f, h));
+        auto t = theirCsum_.find(f);
+        if (t != theirCsum_.end() && t->second != h && !desync_) {
+            desync_ = true;
+            netSetStatus("Out of sync! Pick the game again to restart the match.");
+        }
+    }
+    // Forget old frames.
+    while (!localIn_.empty() && localIn_.begin()->first + 64 < netFrame_) localIn_.erase(localIn_.begin());
+    while (!remoteIn_.empty() && remoteIn_.begin()->first + 64 < netFrame_) remoteIn_.erase(remoteIn_.begin());
+    while (myCsum_.size() > 32) myCsum_.erase(myCsum_.begin());
+    while (theirCsum_.size() > 32) theirCsum_.erase(theirCsum_.begin());
+    return true;
+}
+
+void RetroHost::netPoll() {
+    if (!link_.open()) return;
+    uint64_t now = net::nowMicros();
+    std::vector<uint8_t> pkt;
+    while (link_.recv(pkt)) {
+        net::Reader r{};
+        uint8_t type = net::parse(pkt, r);
+        if (!type) continue;
+        lastRecv_ = now;
+        switch ((net::Msg)type) {
+        case net::Msg::Hello:
+            if (netIsHost()) {
+                link_.send(net::Link::simple(net::Msg::Welcome));
+                if (netState_ == NetState::Hosting) {
+                    netState_ = NetState::Lobby;
+                    netSetStatus("Player 2 joined! Choose a game to start.");
+                }
+            }
+            break;
+        case net::Msg::Welcome:
+            if (netState_ == NetState::Connecting) {
+                netState_ = NetState::Lobby;
+                netSetStatus("Connected. Waiting for player 1 to choose a game...");
+            }
+            break;
+        case net::Msg::Start: {
+            if (netIsHost()) break;
+            net::StartInfo st;
+            st.session = r.get<uint32_t>();
+            st.delay = r.get<uint8_t>();
+            st.gameHash = r.get<uint64_t>();
+            st.gameSize = r.get<uint64_t>();
+            st.core = r.str();
+            st.title = r.str();
+            if (!r.ok) break;
+            if (st.session == session_ && netActive_) {
+                link_.send(net::Link::ready(session_));  // our READY was lost
+                break;
+            }
+            if (netState_ == NetState::Starting) break;  // already deciding
+            if (netActive_) { netActive_ = false; doUnload(); }
+            netState_ = NetState::Starting;
+            std::lock_guard<std::mutex> l(netMutex_);
+            guestStart_ = st;
+            startPending_ = true;
+            netStatus_ = "Player 1 chose " + st.title + ". Loading...";
+            break;
+        }
+        case net::Msg::Ready: {
+            uint32_t sess = r.get<uint32_t>();
+            if (!netIsHost() || !r.ok || netState_ != NetState::Starting || sess != hostStart_.session) break;
+            session_ = hostStart_.session;
+            delay_ = hostStart_.delay;
+            netGame_ = true;
+            doLoad(hostGame_, false);
+            if (!loaded_) {
+                netGame_ = false;
+                netState_ = NetState::Lobby;
+                break;
+            }
+            netBegin();
+            break;
+        }
+        case net::Msg::Reject: {
+            std::string why = r.str();
+            netState_ = NetState::Lobby;
+            netSetStatus("Other player: " + why);
+            break;
+        }
+        case net::Msg::Input: {
+            uint32_t sess = r.get<uint32_t>();
+            uint32_t first = r.get<uint32_t>();
+            uint8_t n = r.get<uint8_t>();
+            if (!r.ok || sess != session_ || !netActive_) break;
+            for (uint8_t i = 0; i < n; ++i) {
+                net::WireGun g;
+                g.x = r.get<int16_t>();
+                g.y = r.get<int16_t>();
+                g.flags = r.get<uint8_t>();
+                if (!r.ok) break;
+                uint32_t f = first + i;
+                if (f + 64 >= netFrame_) remoteIn_[f] = g;
+            }
+            gotRemoteInput_ = true;
+            break;
+        }
+        case net::Msg::Checksum: {
+            uint32_t sess = r.get<uint32_t>();
+            uint32_t f = r.get<uint32_t>();
+            uint64_t h = r.get<uint64_t>();
+            if (!r.ok || sess != session_) break;
+            theirCsum_[f] = h;
+            auto m = myCsum_.find(f);
+            if (m != myCsum_.end() && m->second != h && !desync_) {
+                desync_ = true;
+                netSetStatus("Out of sync! Pick the game again to restart the match.");
+            }
+            break;
+        }
+        case net::Msg::Ping:
+            link_.send(net::Link::ping(net::Msg::Pong, r.get<uint64_t>()));
+            break;
+        case net::Msg::Pong: {
+            uint64_t t = r.get<uint64_t>();
+            if (r.ok && t <= now) pingMs_ = (int)((now - t) / 1000);
+            break;
+        }
+        case net::Msg::Bye:
+            netEnd("The other player left.");
+            return;
+        default:
+            break;
+        }
+    }
+
+    // Keep handshakes moving even if a packet gets lost.
+    if (now - lastResend_ > 300000) {
+        lastResend_ = now;
+        NetState st = netState_;
+        if (st == NetState::Connecting) link_.send(net::Link::simple(net::Msg::Hello));
+        if (st == NetState::Starting && netIsHost()) link_.send(net::Link::start(hostStart_));
+        if (netActive_ && !netIsHost() && !gotRemoteInput_) link_.send(net::Link::ready(session_));
+    }
+    if (link_.hasPeer() && now - lastPing_ > 1000000) {
+        lastPing_ = now;
+        link_.send(net::Link::ping(net::Msg::Ping, now));
+    }
+    NetState st = netState_;
+    if (st != NetState::Hosting && st != NetState::Off && now - lastRecv_ > 10000000) {
+        netEnd(st == NetState::Connecting ? "Couldn't reach that address (check the IP, and that port 7845 is open)."
+                                          : "Connection lost.");
     }
 }

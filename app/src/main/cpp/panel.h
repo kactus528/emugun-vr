@@ -49,3 +49,29 @@ private:
     std::vector<std::string> lastValues_;
     int lastHovered_ = -2;
 };
+
+// Number pad for typing an IP address.
+class Keypad {
+public:
+    static constexpr int kW = 480, kH = 440;
+    std::string text;
+    bool open = false;
+    int hovered = -1;
+    Rect3 rect;
+    Mesh quad;
+    std::function<void(const std::string&)> onJoin;
+
+    void init();
+    void placeInFront(const Vec3& headPos, const Vec3& headForward, float dist);
+    int pick(const Vec3& o, const Vec3& d, float& tHit) const;  // button index or -1
+    void press(int button);
+    void redraw();
+    GLuint texture() const { return tex_; }
+
+private:
+    GLuint tex_ = 0;
+    Canvas canvas_;
+    std::string lastText_;
+    int lastHovered_ = -2;
+    bool dirty_ = true;
+};

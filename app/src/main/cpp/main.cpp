@@ -6,6 +6,7 @@
 #include "retro_host.h"
 #include "scene.h"
 #include "settings.h"
+#include "net.h"
 #include "storage.h"
 #include "text.h"
 #include "xr_app.h"
@@ -56,7 +57,8 @@ struct App {
     std::string baseDir, appGamesDir, appBiosDir, savesDir, settingsPath, libDir;
     std::vector<GameEntry> games;
 
-    Panel menuP, libP, folderP;
+    Panel menuP, libP, folderP, netP;
+    Keypad keypad;
     Panel* active = nullptr;
     enum class Pending { None, Library, GamesFolder, BiosFolder } pendingOpen = Pending::None;
 
@@ -137,6 +139,17 @@ struct App {
         menuP.init(18);
         libP.init(16);
         folderP.init(16);
+        netP.init(10);
+        keypad.init();
+        keypad.onJoin = [this](const std::string& ip) {
+            if (ip.empty()) return;
+            settings.netLastIp = ip;
+            saveSettings();
+            keypad.open = false;
+            emu.netJoin(ip);
+            openPanel(netP);
+        };
+        buildNetPanel();
         idleTex = makeTexture(kIdleW, kIdleH, true, true);
         const char* ext = (const char*)glGetString(GL_EXTENSIONS);
         anisotropy = ext && std::strstr(ext, "GL_EXT_texture_filter_anisotropic");
@@ -200,12 +213,75 @@ struct App {
         active = &p;
         p.open = true;
         moveScreen = false;
+        keypad.open = false;
         p.placeInFront(xr.head.p, xr.head.q.rotate({0, 0, -1}), 0.85f);
         p.markDirty();
     }
     void closePanels() {
         if (active) active->open = false;
         active = nullptr;
+        keypad.open = false;
+    }
+
+    // ---- online play --------------------------------------------------------
+    bool online() const { return emu.netState() != RetroHost::NetState::Off; }
+
+    void buildNetPanel() {
+        std::vector<PanelItem> items = {
+            {"Host a game (you are player 1)", {}, [this](int) { emu.netHost(); }},
+            {"Join a game (you are player 2)...", {}, [this](int) {
+                 closePanels();
+                 keypad.text = settings.netLastIp;
+                 keypad.open = true;
+                 keypad.placeInFront(xr.head.p, xr.head.q.rotate({0, 0, -1}), 0.8f);
+             }},
+            {"Choose the game (host)", {}, [this](int) {
+                 if (!emu.netIsHost()) { emu.setStatus("Player 1 (the host) chooses the game."); return; }
+                 openPanel(libP);
+             }},
+            {"Leave online play", {}, [this](int) { emu.netLeave(); }},
+            {"Ping", [this] {
+                 int p = emu.netPingMs();
+                 return emu.netState() == RetroHost::NetState::Off ? std::string("-") : std::to_string(p) + " ms";
+             },
+             [](int) {}},
+            {"This headset: " + [] {
+                 std::string a;
+                 for (auto& ip : net::localAddresses()) a += (a.empty() ? "" : ", ") + ip;
+                 return a.empty() ? std::string("no network") : a;
+             }(), {}, {}},
+            {"Over the internet: host forwards UDP port 7845", {}, {}},
+        };
+        netP.title = "ONLINE PLAY";
+        netP.setItems(std::move(items));
+    }
+
+    // Guest: player 1 chose a game; find our identical copy by its content fingerprint.
+    void handleNetStart() {
+        net::StartInfo st;
+        if (!emu.netTakeStart(st)) return;
+        if (!emu.coreAvailable(st.core)) { emu.netRefuse("player 2's app is missing the " + st.core + " core"); return; }
+        if (st.core == "swanstation" && !biosPresent()) { emu.netRefuse("player 2 has no BIOS for the HD renderer"); return; }
+        std::vector<size_t> order;
+        for (size_t i = 0; i < games.size(); ++i)
+            if (games[i].title == st.title) order.insert(order.begin(), i);
+            else order.push_back(i);
+        for (size_t i : order) {
+            uint64_t size = 0;
+            uint64_t h = contentHash(games[i].path, size);
+            if (h == st.gameHash && size == st.gameSize) {
+                GameEntry g = games[i];
+                g.core = st.core;
+                emu.setSystemDir(biosDir());
+                applyCoreOptions();
+                if (xr.headValid) standingHeight = xr.head.p.y;
+                haveFrame = false;
+                emu.netAccept(g);
+                closePanels();
+                return;
+            }
+        }
+        emu.netRefuse("player 2 doesn't have the exact same copy of " + st.title);
     }
 
     void buildLibrary() {
@@ -233,6 +309,23 @@ struct App {
         if (g.core == "pcsx_rearmed" && usingHd()) g.core = "swanstation";
         lastGame = (int)i;
         applyCoreOptions();
+        if (online()) {
+            if (!emu.netIsHost()) {
+                emu.setStatus("Player 1 (the host) chooses the game.");
+                closePanels();
+                return;
+            }
+            if (emu.netState() == RetroHost::NetState::Hosting) {
+                emu.setStatus("Wait for player 2 to join first.");
+                return;
+            }
+            uint64_t size = 0;
+            uint64_t h = contentHash(g.path, size);
+            emu.netStartGame(g, h, size);
+            haveFrame = false;
+            closePanels();
+            return;
+        }
         emu.load(g, settings.player2Gun);
         haveFrame = false;
         idleKey.clear();
@@ -361,6 +454,7 @@ struct App {
         auto fmt = [](const char* f, float v) { char b[24]; std::snprintf(b, sizeof b, f, v); return std::string(b); };
         std::vector<PanelItem> items = {
             {"Choose game", {}, [this](int) { openPanel(libP); }},
+            {"Online play...", {}, [this](int) { buildNetPanel(); openPanel(netP); }},
             {"Resume", {}, [this](int) { closePanels(); }},
             {"Reset game", {}, [this](int) { emu.reset(); closePanels(); }},
             {"Eject game", {}, [this](int) { emu.unload(); haveFrame = false; idleKey.clear(); closePanels(); }},
@@ -710,7 +804,7 @@ struct App {
         }
         bool menuBtn = xr.hands[0].menu;
         if (menuBtn && !hands[0].menu) {
-            if (active) closePanels();
+            if (active || keypad.open) closePanels();
             else if (calStep) { calStep = 0; applyCoreOptions(); }
             else if (moveScreen) moveScreen = false;
             else openPanel(menuP);
@@ -754,8 +848,15 @@ struct App {
         }
         updateScreenRect();
 
+        handleNetStart();
+        {
+            std::string ns = emu.netStatus();
+            if (ns != netP.footer) { netP.footer = ns; netP.markDirty(); }
+        }
+
         InputFrame frame{};
         if (active) active->hovered = -1;
+        keypad.hovered = -1;
 
         for (int h = 0; h < 2; ++h) {
             HandState& s = hands[h];
@@ -765,9 +866,23 @@ struct App {
             s.rayLen = 3.0f;
             if (!in.aimValid) continue;
             Vec3 o = s.aim.p, d = s.aim.q.rotate({0, 0, -1});
-            bool isGun = h == 1 || settings.player2Gun;
+            bool isGun = h == 1 || (settings.player2Gun && !online());
             int port = h == 1 ? 0 : 1;
 
+            if (keypad.open) {
+                float tHit = 0;
+                int k = keypad.pick(o, d, tHit);
+                if (k != -1) {
+                    s.pointing = true;
+                    s.rayLen = tHit;
+                    if (k >= 0) keypad.hovered = k;
+                    if (k >= 0 && (s.trigEdge || s.gripEdge)) {
+                        xr.haptic(h, 0.3f, 0.02f);
+                        keypad.press(k);
+                    }
+                }
+                continue;
+            }
             if (active) {
                 int side = 0;
                 float tHit = 0;
@@ -823,7 +938,8 @@ struct App {
             if (press) (settings.coverButton ? frame.gun[0].auxB : frame.gun[0].auxA) = true;
         }
 
-        bool paused = active == &menuP || !focused;
+        // Online, pausing would freeze the other player too, so the menu doesn't pause.
+        bool paused = (active == &menuP && !emu.netActive()) || !focused;
         emu.setPaused(paused);
         emu.submitInput(frame);
         if (!paused) {
@@ -841,6 +957,7 @@ struct App {
         updateIdleScreen();
         if (calStep) updateCalibrationText();
         if (active) active->redraw();
+        if (keypad.open) keypad.redraw();
     }
 
     // ---------------------------------------------------------------------
@@ -915,7 +1032,7 @@ struct App {
             const HandInput& in = xr.hands[h];
             const HandState& s = hands[h];
             if (!in.aimValid) continue;
-            bool isGun = h == 1 || settings.player2Gun;
+            bool isGun = h == 1 || (settings.player2Gun && !online());
             Mat4 gunM = Mat4::fromPose(s.aim);
             Color pc = h == 1 ? srgb(0x5fa8ff) : srgb(0xffb347);
             if (isGun) {
@@ -956,6 +1073,16 @@ struct App {
             Vec3 tc = r.center + r.up * (r.hh + r.hw * 0.08f);
             drawMesh(scene.unitQuad, vp, basisMat(tc, r.right, r.up, r.normal, r.hw * 1.4f, r.hw * 0.13f, 1), calTex);
         }
+        // The other player's crosshair (online), in their colour.
+        GunState rg;
+        if (emu.netRemoteGun(rg) && !rg.offscreen && haveFrame) {
+            float u = rg.x / 32767.0f, v = -rg.y / 32767.0f;
+            Vec3 c = r.center + r.right * (u * r.hw) + r.up * (v * r.hh) + r.normal * 0.004f;
+            Color oc = emu.netIsHost() ? srgb(0xffb347) : srgb(0x5fa8ff);
+            drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, 0.05f, 0.008f, 1), 0, 1, oc);
+            drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, 0.008f, 0.05f, 1), 0, 1, oc);
+        }
+        if (keypad.open) drawMesh(keypad.quad, vp, Mat4::identity(), keypad.texture());
         if (active) drawMesh(active->quad, vp, Mat4::identity(), active->texture());
     }
 };

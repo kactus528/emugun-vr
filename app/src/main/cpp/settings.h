@@ -2,6 +2,7 @@
 #include <string>
 
 struct Settings {
+    std::string netLastIp;        // last address joined
     // Folders (chosen in the headset on first launch)
     std::string gamesDir;
     std::string biosDir;      // empty = built-in HLE BIOS only

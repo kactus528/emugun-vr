@@ -5,6 +5,7 @@
 #include "input_frame.h"
 #include "library.h"
 #include "libretro.h"
+#include "net.h"
 #include <EGL/egl.h>
 #include <GLES3/gl3.h>
 #include <atomic>
@@ -61,6 +62,22 @@ public:
     std::string status();
     void setStatus(const std::string& s);
 
+    // ---- online play (ZSNES-style lockstep) ----
+    enum class NetState { Off, Hosting, Connecting, Lobby, Starting, Playing };
+    void netHost();
+    void netJoin(const std::string& ip);
+    void netLeave();
+    void netStartGame(const GameEntry& g, uint64_t hash, uint64_t size);  // host picks the game
+    bool netTakeStart(net::StartInfo& out);                                // guest: game the host picked
+    void netAccept(const GameEntry& g);                                    // guest found the same game
+    void netRefuse(const std::string& why);
+    NetState netState() const { return netState_.load(); }
+    bool netActive() const { return netActive_.load(); }
+    bool netIsHost() const { return link_.role() == net::Link::Role::Host; }
+    std::string netStatus();
+    int netPingMs() const { return pingMs_.load(); }
+    bool netRemoteGun(GunState& g);
+
     // libretro callbacks (static trampolines use the single instance).
     bool env(unsigned cmd, void* data);
     void video(const void* data, unsigned w, unsigned h, size_t pitch);
@@ -84,6 +101,14 @@ private:
     void destroyGl();
     void ensureCoreFbo(unsigned w, unsigned h);
     void publishHwFrame(unsigned w, unsigned h);
+    // online play (emulator thread)
+    void netPoll();
+    void netSetStatus(const std::string& s);
+    void netBegin();
+    void netEnd(const std::string& why);
+    bool netStep();  // runs one lockstep frame if both inputs are in; false = waiting
+    void netSendInputs(bool force);
+    uint64_t ramHash();
 
     Paths paths_;
     std::thread thread_;
@@ -147,4 +172,26 @@ private:
 
     std::mutex statusMutex_;
     std::string status_;
+
+    // online play
+    net::Link link_;
+    std::atomic<NetState> netState_{NetState::Off};
+    std::atomic<bool> netActive_{false};
+    bool netGame_ = false;            // current game was started for online play (no memory card)
+    uint32_t session_ = 0;
+    uint8_t delay_ = 4;
+    uint32_t netFrame_ = 0;
+    std::map<uint32_t, net::WireGun> localIn_, remoteIn_;
+    std::map<uint32_t, uint64_t> myCsum_, theirCsum_;
+    uint64_t lastRecv_ = 0, lastSend_ = 0, lastResend_ = 0, lastPing_ = 0, stallSince_ = 0;
+    bool gotRemoteInput_ = false, desync_ = false;
+    std::atomic<int> pingMs_{0};
+    net::StartInfo hostStart_;        // host: game offered to the guest
+    GameEntry hostGame_;
+    std::mutex netMutex_;
+    std::string netStatus_;
+    bool startPending_ = false;
+    net::StartInfo guestStart_;
+    GunState remoteGun_;
+    bool remoteGunValid_ = false;
 };

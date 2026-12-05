@@ -19,6 +19,7 @@ void Settings::load(const std::string& path) {
         float fl = (float)std::atof(v.c_str());
         if (k == "gamesDir") gamesDir = v;
         else if (k == "biosDir") biosDir = v;
+        else if (k == "netLastIp") netLastIp = v;
         else if (k == "player2Gun") player2Gun = i;
         else if (k == "crosshair") crosshair = i;
         else if (k == "laser") laser = i;
@@ -64,7 +65,7 @@ void Settings::save(const std::string& path) const {
     std::string tmp = path + ".tmp";
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) return;
-    std::fprintf(f, "gamesDir=%s\nbiosDir=%s\n", gamesDir.c_str(), biosDir.c_str());
+    std::fprintf(f, "gamesDir=%s\nbiosDir=%s\nnetLastIp=%s\n", gamesDir.c_str(), biosDir.c_str(), netLastIp.c_str());
     std::fprintf(f, "player2Gun=%d\ncrosshair=%d\nlaser=%d\ngunAngleDeg=%d\n", player2Gun, crosshair, laser, gunAngleDeg);
     std::fprintf(f, "gunconAdjustX=%d\ngunconAdjustY=%d\n", gunconAdjustX, gunconAdjustY);
     for (int r = 0; r < 2; ++r)

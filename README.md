@@ -70,6 +70,22 @@ The correction is saved separately for HD and Classic. **Aim trim X / Y** are fi
 
 - **Refresh rate: Auto** uses 120 Hz when the headset supports it. Games run at 60 frames per second, so at 120 Hz every game frame is shown exactly twice, which removes judder. Emulation is timed to the display.
 
+## Online play
+
+Online play works like old ZSNES netplay. Both headsets run the same emulator on the exact same game, and only each frame's gun input is sent between them. Player 1 hosts and player 2 joins.
+
+1. **Both players:** install the same build, and have the identical game dump (file names can differ) and the same BIOS.
+2. **Player 1:** open the menu, choose **Online play… → Host a game**, and wait for player 2.
+3. **Player 2:** open the menu, choose **Online play… → Join a game…**, type player 1's address on the keypad, then choose **Join**.
+4. **Player 1:** once player 2 has joined, pick a game. Player 2's headset finds its matching copy automatically, and both start together.
+
+Each player sees the other's crosshair on screen. Online games use a blank memory card, so both sides start identical.
+
+- **Same home network:** use the address shown under **This headset:** in the Online play panel.
+- **Over the internet:** player 1 forwards **UDP port 7845** on their router to the headset's local address. Player 2 then enters player 1's public IP, which you can find by searching "what is my ip" in the Quest browser.
+- **Input delay** is set automatically from the ping: about 2 frames on a home network, more over the internet.
+- **If the games ever drift apart**, a warning appears. Pick the game again to restart the match.
+
 ## Comfort
 
 Nothing moves or rotates by itself. Movement is off by default.
