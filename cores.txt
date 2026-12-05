@@ -1,0 +1,3 @@
+# libretro cores bundled into the APK (arm64 Android nightlies from the libretro buildbot).
+# One core name per line. Each becomes lib<name>_libretro.so inside the app.
+pcsx_rearmed
