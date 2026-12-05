@@ -18,6 +18,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <set>
 #include <string>
 #include <sys/stat.h>
 
@@ -61,7 +63,7 @@ struct App {
     bool haveCurrent = false;
     std::vector<int> libIndex; // library rows -> games index
 
-    Panel menuP, libP, folderP, netP;
+    Panel menuP, libP, folderP, netP, foldersP;
     Keypad keypad;
     Panel* active = nullptr;
     enum class Pending { None, Library, GamesFolder, BiosFolder } pendingOpen = Pending::None;
@@ -158,6 +160,7 @@ struct App {
         };
         folderP.init(16);
         netP.init(10);
+        foldersP.init(10);
         keypad.init();
         keypad.onJoin = [this](const std::string& ip) {
             if (ip.empty()) return;
@@ -225,8 +228,22 @@ struct App {
 
     void rescan() {
         marks.load(marksPath);
-        games = settings.gamesDir.empty() ? std::vector<GameEntry>() : scanGames(settings.gamesDir, cachePath, marks);
-        LOGI("found %zu games in %s", games.size(), settings.gamesDir.c_str());
+        games.clear();
+        std::set<std::string> seen;
+        for (auto& dir : settings.gamesDirs) {
+            // One scan cache per folder, so folders don't overwrite each other's cache.
+            std::string cache = cachePath + "." + std::to_string(std::hash<std::string>{}(dir));
+            for (auto& g : scanGames(dir, cache, marks))
+                if (seen.insert(g.path).second) games.push_back(g);
+        }
+        std::stable_sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
+            if (a.system != b.system) return a.system < b.system;
+            std::string x = a.title, y = b.title;
+            for (auto& c : x) c = (char)std::tolower((unsigned char)c);
+            for (auto& c : y) c = (char)std::tolower((unsigned char)c);
+            return x < y;
+        });
+        LOGI("found %zu games in %zu folders", games.size(), settings.gamesDirs.size());
         buildLibrary();
         idleKey.clear();
     }
@@ -340,10 +357,10 @@ struct App {
                              buildLibrary();
                          }});
         libIndex.clear();
-        if (settings.gamesDir.empty()) {
+        if (settings.gamesDirs.empty()) {
             items.push_back({"Pick your games folder...", {}, [this](int) { openFolderBrowser(false); }});
         } else if (libTabs.empty()) {
-            items.push_back({games.empty() ? "No games found in " + shortPath(settings.gamesDir)
+            items.push_back({games.empty() ? std::string("No games found in your folders")
                                            : "No light gun games found - try Show all games", {}, {}});
             items.push_back({"Pick a different folder...", {}, [this](int) { openFolderBrowser(false); }});
             items.push_back({"Rescan", {}, [this](int) { rescan(); }});
@@ -367,8 +384,37 @@ struct App {
         }
         libP.title = "CHOOSE A GAME";
         libP.footer = settings.showAllGames ? "Right side of a row: mark / unmark as a gun game"
-                                            : "Games: " + shortPath(settings.gamesDir);
+                                            : "Games from " + foldersLabel();
         libP.setItems(std::move(items));
+    }
+
+    std::string foldersLabel() const {
+        size_t n = settings.gamesDirs.size();
+        if (n == 0) return "none";
+        if (n == 1) return shortPath(settings.gamesDirs[0]);
+        return std::to_string(n) + " folders";
+    }
+
+    // Games folders: add as many as you like; the right side of a row removes it.
+    void buildFoldersPanel() {
+        std::vector<PanelItem> items;
+        items.push_back({"+ Add a folder...", {}, [this](int) { openFolderBrowser(false); }});
+        for (size_t i = 0; i < settings.gamesDirs.size(); ++i) {
+            std::string d = settings.gamesDirs[i];
+            items.push_back({shortPath(d), [] { return std::string("remove"); },
+                             [this, d](int side) {
+                                 if (side < 0) return;
+                                 auto& v = settings.gamesDirs;
+                                 v.erase(std::remove(v.begin(), v.end(), d), v.end());
+                                 saveSettings();
+                                 rescan();
+                                 buildFoldersPanel();
+                             }});
+        }
+        items.push_back({"Rescan all folders", {}, [this](int) { rescan(); emu.setStatus("Rescanned: " + std::to_string(games.size()) + " games"); }});
+        foldersP.title = "GAMES FOLDERS";
+        foldersP.footer = "Each folder is searched two levels deep.";
+        foldersP.setItems(std::move(items));
     }
 
     void toggleMark(size_t i) {
@@ -438,7 +484,7 @@ struct App {
 
     void openFolderBrowser(bool bios) {
         browseBios = bios;
-        std::string cur = bios ? settings.biosDir : settings.gamesDir;
+        std::string cur = bios ? settings.biosDir : (settings.gamesDirs.empty() ? "" : settings.gamesDirs.back());
         browsePath = !cur.empty() && storage::canList(cur) ? cur : storage::kRoot;
         if (!storage::hasPermission() && !askedPermission) {
             askedPermission = true;
@@ -457,7 +503,8 @@ struct App {
             pendingOpen = Pending::Library;
             firstRun = false;
         } else {
-            settings.gamesDir = dir;
+            if (std::find(settings.gamesDirs.begin(), settings.gamesDirs.end(), dir) == settings.gamesDirs.end())
+                settings.gamesDirs.push_back(dir);
             saveSettings();
             rescan();
             closePanels();
@@ -562,7 +609,7 @@ struct App {
             {"Resume", {}, [this](int) { closePanels(); }},
             {"Reset game", {}, [this](int) { emu.reset(); closePanels(); }},
             {"Eject game", {}, [this](int) { emu.unload(); haveFrame = false; idleKey.clear(); closePanels(); }},
-            {"Games folder", [&S] { return shortPath(S.gamesDir); }, [this](int) { openFolderBrowser(false); }},
+            {"Games folders", [this] { return foldersLabel(); }, [this](int) { buildFoldersPanel(); openPanel(foldersP); }},
             {"BIOS folder", [&S] { return S.biosDir.empty() ? std::string("built-in") : shortPath(S.biosDir); },
              [this](int) { openFolderBrowser(true); }},
             {"Screen distance",
@@ -834,7 +881,7 @@ struct App {
     // ---- idle screen ------------------------------------------------------
     void updateIdleScreen() {
         std::string status = emu.status();
-        std::string key = settings.gamesDir + "|" + std::to_string(games.size()) + "|" + status + "|" +
+        std::string key = foldersLabel() + "|" + std::to_string(games.size()) + "|" + status + "|" +
                           (emu.running() ? "1" : "0");
         if (key == idleKey) return;
         idleKey = key;
@@ -850,8 +897,8 @@ struct App {
             y += 8;
         };
         if (emu.running()) line("Loading...", 0xffffff, 3);
-        else if (settings.gamesDir.empty()) line("Pick your games folder to begin.", 0xffffff);
-        else if (games.empty()) line("No games found in " + shortPath(settings.gamesDir), 0xff9a8a);
+        else if (settings.gamesDirs.empty()) line("Pick your games folder to begin.", 0xffffff);
+        else if (games.empty()) line("No games found in your games folders.", 0xff9a8a);
         else line("Left controller Menu button > Choose game", 0xd0e0ff);
         if (!status.empty()) line(status, 0xffd27f);
         uploadTextureRGBA(idleTex, kIdleW, kIdleH, c.px.data());
@@ -1295,7 +1342,7 @@ void android_main(android_app* a) {
         app->emu.setEgl(app->xr.eglDisplay(), app->xr.eglConfig(), app->xr.eglContext());
         app->emu.start({app->libDir, app->biosDir(), app->savesDir});
         app->applyCoreOptions();
-        if (app->settings.gamesDir.empty()) {
+        if (app->settings.gamesDirs.empty()) {
             app->firstRun = true;
             app->pendingOpen = App::Pending::GamesFolder;
         } else {

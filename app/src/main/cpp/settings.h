@@ -1,10 +1,11 @@
 #pragma once
 #include <string>
+#include <vector>
 
 struct Settings {
     std::string netLastIp;        // last address joined
     // Folders (chosen in the headset on first launch)
-    std::string gamesDir;
+    std::vector<std::string> gamesDirs;  // every folder scanned for games
     std::string biosDir;      // empty = built-in HLE BIOS only
     // Guns
     bool player2Gun = false;

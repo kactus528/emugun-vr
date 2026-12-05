@@ -31,7 +31,7 @@ Use your own dumps of games and BIOS. Nothing is bundled with the app.
 3. Browse to your **BIOS** folder (for example one holding `scph5501.bin`), or choose **Skip** to use the built-in HLE BIOS.
 4. Pick a game from the list.
 
-You can change either folder later in the menu.
+You can add more games folders later in the menu: **Games folders → + Add a folder…**. For example, add your PS1 folder and your NES folder separately. Each folder is searched two levels deep, and the right side of a folder's row removes it.
 
 ## The game list
 

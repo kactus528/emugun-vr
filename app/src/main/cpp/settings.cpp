@@ -1,4 +1,5 @@
 #include "settings.h"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -17,7 +18,9 @@ void Settings::load(const std::string& path) {
         const std::string k = line, v = eq + 1;
         int i = std::atoi(v.c_str());
         float fl = (float)std::atof(v.c_str());
-        if (k == "gamesDir") gamesDir = v;
+        if (k == "gamesDir") {
+            if (!v.empty() && std::find(gamesDirs.begin(), gamesDirs.end(), v) == gamesDirs.end()) gamesDirs.push_back(v);
+        }
         else if (k == "biosDir") biosDir = v;
         else if (k == "netLastIp") netLastIp = v;
         else if (k == "player2Gun") player2Gun = i;
@@ -68,7 +71,8 @@ void Settings::save(const std::string& path) const {
     std::string tmp = path + ".tmp";
     FILE* f = std::fopen(tmp.c_str(), "w");
     if (!f) return;
-    std::fprintf(f, "gamesDir=%s\nbiosDir=%s\nnetLastIp=%s\n", gamesDir.c_str(), biosDir.c_str(), netLastIp.c_str());
+    for (auto& d : gamesDirs) std::fprintf(f, "gamesDir=%s\n", d.c_str());
+    std::fprintf(f, "biosDir=%s\nnetLastIp=%s\n", biosDir.c_str(), netLastIp.c_str());
     std::fprintf(f, "player2Gun=%d\ncrosshair=%d\nlaser=%d\ngunAngleDeg=%d\n", player2Gun, crosshair, laser, gunAngleDeg);
     std::fprintf(f, "gunconAdjustX=%d\ngunconAdjustY=%d\n", gunconAdjustX, gunconAdjustY);
     for (int r = 0; r < kProfiles; ++r)
