@@ -15,6 +15,7 @@
 #include <GLES2/gl2ext.h>
 #include <android/native_activity.h>
 #include <android/asset_manager.h>
+#include <android/input.h>
 #include <android_native_app_glue.h>
 #include <algorithm>
 #include <cmath>
@@ -448,6 +449,8 @@ struct App {
         marks.save(marksPath);
         buildLibrary();
     }
+
+    uint16_t btKeys = 0, btAxes = 0;  // paired Bluetooth / USB gamepad (RetroPad bits)
 
     // The left controller works as the game's gamepad (stick = D-pad, X/Y/grip/trigger = buttons).
     bool leftPadActive() const {
@@ -1230,6 +1233,8 @@ struct App {
         }
 
         if (leftPadActive()) frame.gun[0].pad = leftPadBits();
+        // A paired gamepad is always player 1's pad, alongside the Touch controllers.
+        if (haveCurrent && emu.running()) frame.gun[0].pad |= btKeys | btAxes;
 
         calRightOk = calHaveShot;
         calLeftOk = calRawValid;
@@ -1400,6 +1405,61 @@ struct App {
     }
 };
 
+// Bluetooth (or USB) gamepads paired with the Quest arrive as ordinary Android input events.
+int32_t onInputEvent(android_app* a, AInputEvent* e) {
+    auto* app = (App*)a->userData;
+    int32_t src = AInputEvent_getSource(e);
+    bool pad = (src & AINPUT_SOURCE_GAMEPAD) == AINPUT_SOURCE_GAMEPAD ||
+               (src & AINPUT_SOURCE_JOYSTICK) == AINPUT_SOURCE_JOYSTICK;
+    if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_KEY) {
+        if (!pad && (src & AINPUT_SOURCE_DPAD) != AINPUT_SOURCE_DPAD) return 0;
+        int id = -1;
+        switch (AKeyEvent_getKeyCode(e)) {
+        // Positional (RetroPad) layout: bottom = B, right = A, left = Y, top = X.
+        case AKEYCODE_BUTTON_A: id = RETRO_DEVICE_ID_JOYPAD_B; break;
+        case AKEYCODE_BUTTON_B: id = RETRO_DEVICE_ID_JOYPAD_A; break;
+        case AKEYCODE_BUTTON_X: id = RETRO_DEVICE_ID_JOYPAD_Y; break;
+        case AKEYCODE_BUTTON_Y: id = RETRO_DEVICE_ID_JOYPAD_X; break;
+        case AKEYCODE_BUTTON_L1: id = RETRO_DEVICE_ID_JOYPAD_L; break;
+        case AKEYCODE_BUTTON_R1: id = RETRO_DEVICE_ID_JOYPAD_R; break;
+        case AKEYCODE_BUTTON_L2: id = RETRO_DEVICE_ID_JOYPAD_L2; break;
+        case AKEYCODE_BUTTON_R2: id = RETRO_DEVICE_ID_JOYPAD_R2; break;
+        case AKEYCODE_BUTTON_THUMBL: id = RETRO_DEVICE_ID_JOYPAD_L3; break;
+        case AKEYCODE_BUTTON_THUMBR: id = RETRO_DEVICE_ID_JOYPAD_R3; break;
+        case AKEYCODE_BUTTON_START: id = RETRO_DEVICE_ID_JOYPAD_START; break;
+        case AKEYCODE_BUTTON_SELECT: id = RETRO_DEVICE_ID_JOYPAD_SELECT; break;
+        case AKEYCODE_DPAD_UP: id = RETRO_DEVICE_ID_JOYPAD_UP; break;
+        case AKEYCODE_DPAD_DOWN: id = RETRO_DEVICE_ID_JOYPAD_DOWN; break;
+        case AKEYCODE_DPAD_LEFT: id = RETRO_DEVICE_ID_JOYPAD_LEFT; break;
+        case AKEYCODE_DPAD_RIGHT: id = RETRO_DEVICE_ID_JOYPAD_RIGHT; break;
+        default: return 0;
+        }
+        int32_t act = AKeyEvent_getAction(e);
+        if (act == AKEY_EVENT_ACTION_DOWN) app->btKeys |= (uint16_t)(1u << id);
+        else if (act == AKEY_EVENT_ACTION_UP) app->btKeys &= (uint16_t)~(1u << id);
+        return 1;
+    }
+    if (AInputEvent_getType(e) == AINPUT_EVENT_TYPE_MOTION && pad) {
+        auto ax = [e](int32_t a) { return AMotionEvent_getAxisValue(e, a, 0); };
+        float x = ax(AMOTION_EVENT_AXIS_X), y = ax(AMOTION_EVENT_AXIS_Y);
+        float hx = ax(AMOTION_EVENT_AXIS_HAT_X), hy = ax(AMOTION_EVENT_AXIS_HAT_Y);
+        float lt = std::max(ax(AMOTION_EVENT_AXIS_LTRIGGER), ax(AMOTION_EVENT_AXIS_BRAKE));
+        float rt = std::max(ax(AMOTION_EVENT_AXIS_RTRIGGER), ax(AMOTION_EVENT_AXIS_GAS));
+        uint16_t b = 0;
+        auto set = [&b](bool on, unsigned id) { if (on) b |= (uint16_t)(1u << id); };
+        // The left stick and the hat both work as the D-pad.
+        set(y < -0.5f || hy < -0.5f, RETRO_DEVICE_ID_JOYPAD_UP);
+        set(y > 0.5f || hy > 0.5f, RETRO_DEVICE_ID_JOYPAD_DOWN);
+        set(x < -0.5f || hx < -0.5f, RETRO_DEVICE_ID_JOYPAD_LEFT);
+        set(x > 0.5f || hx > 0.5f, RETRO_DEVICE_ID_JOYPAD_RIGHT);
+        set(lt > 0.5f, RETRO_DEVICE_ID_JOYPAD_L2);
+        set(rt > 0.5f, RETRO_DEVICE_ID_JOYPAD_R2);
+        app->btAxes = b;
+        return 1;
+    }
+    return 0;
+}
+
 void onAppCmd(android_app* a, int32_t cmd) {
     auto* app = (App*)a->userData;
     switch (cmd) {
@@ -1419,6 +1479,7 @@ void android_main(android_app* a) {
     app->android = a;
     a->userData = app;
     a->onAppCmd = onAppCmd;
+    a->onInputEvent = onInputEvent;
 
     app->initPaths();
     app->settings.load(app->settingsPath);
