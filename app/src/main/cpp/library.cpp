@@ -19,6 +19,7 @@ const char* systemName(System s) {
     case System::Genesis: return "Genesis";
     case System::MasterSystem: return "Master System";
     case System::NES: return "NES";
+    case System::Saturn: return "Saturn";
     default: return "?";
     }
 }
@@ -30,6 +31,7 @@ const char* systemShort(System s) {
     case System::Genesis: return "MD";
     case System::MasterSystem: return "SMS";
     case System::NES: return "NES";
+    case System::Saturn: return "SAT";
     default: return "?";
     }
 }
@@ -42,6 +44,7 @@ const char* gunName(Gun g) {
     case Gun::Phaser: return "Light Phaser";
     case Gun::Menacer: return "Menacer";
     case Gun::Justifiers: return "Justifier";
+    case Gun::VirtuaGun: return "Virtua Gun";
     default: return "?";
     }
 }
@@ -53,6 +56,7 @@ std::vector<Gun> gunsFor(System s) {
     case System::Genesis: return {Gun::Menacer, Gun::Justifiers};
     case System::MasterSystem: return {Gun::Phaser};
     case System::NES: return {Gun::Zapper};
+    case System::Saturn: return {Gun::VirtuaGun};
     default: return {Gun::GunCon};
     }
 }
@@ -69,6 +73,8 @@ static constexpr unsigned kMenacer = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN
 static constexpr unsigned kJustifiers = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 2);
 static constexpr unsigned kZapper = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_MOUSE, 0);          // FCEUmm
 static constexpr unsigned kNesAuto = RETRO_DEVICE_JOYPAD;
+static constexpr unsigned kSsVirtuaGun = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_LIGHTGUN, 0);   // Beetle Saturn
+static constexpr unsigned kSsPad = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 0);
 
 void resolveCore(GameEntry& g, bool hd) {
     g.twoGuns = false;
@@ -100,6 +106,13 @@ void resolveCore(GameEntry& g, bool hd) {
         g.padDevice = kNesAuto;
         g.gunPort = 1;  // the Zapper goes in port 2
         break;
+    case System::Saturn:
+        g.core = "mednafen_saturn";
+        g.gunDevice = kSsVirtuaGun;
+        g.padDevice = kSsPad;
+        g.gunPort = g.gunPort2 ? 1 : 0;  // Policenauts and Die Hard Trilogy want the gun in port 2
+        g.twoGuns = !g.gunPort2;
+        break;
     default:
         break;
     }
@@ -113,6 +126,7 @@ struct DbEntry {
     const char* title;
     const char* keys;
     const char* crcs;
+    const char* flags;  // optional: "pad" (also uses a gamepad), "port2" (gun in controller port 2)
 };
 static const DbEntry kDb[] = {
 #include "gundb.inc"
@@ -123,6 +137,7 @@ static System sysFromCode(const std::string& s) {
     if (s == "scd") return System::SegaCD;
     if (s == "md") return System::Genesis;
     if (s == "sms") return System::MasterSystem;
+    if (s == "sat") return System::Saturn;
     return System::NES;
 }
 
@@ -132,6 +147,7 @@ static Gun gunFromCode(const std::string& s) {
     if (s == "zapper") return Gun::Zapper;
     if (s == "phaser") return Gun::Phaser;
     if (s == "menacer") return Gun::Menacer;
+    if (s == "virtuagun") return Gun::VirtuaGun;
     return Gun::Justifiers;
 }
 
@@ -301,6 +317,28 @@ static bool isSegaCdDisc(const std::string& path) {
     return false;
 }
 
+// Saturn discs start with "SEGA SEGASATURN " (offset 0 for 2048-byte sectors, 16 for raw 2352).
+static bool isSaturnDisc(const std::string& path) {
+    std::string f = dataFile(path);
+    std::string e = extOf(f);
+    if (e == "chd" || e == "pbp") return false;
+    FILE* fp = std::fopen(f.c_str(), "rb");
+    if (!fp) return false;
+    char buf[64] = {};
+    size_t n = std::fread(buf, 1, sizeof(buf), fp);
+    std::fclose(fp);
+    for (size_t off : {0u, 16u})
+        if (n >= off + 15 && std::memcmp(buf + off, "SEGA SEGASATURN", 15) == 0) return true;
+    return false;
+}
+
+static bool folderSaysSaturn(const std::string& path) {
+    std::string d = lower(dirOf(path));
+    for (const char* k : {"saturn", "segasaturn"})
+        if (d.find(k) != std::string::npos) return true;
+    return false;
+}
+
 static bool folderSaysSegaCd(const std::string& path) {
     std::string d = lower(dirOf(path));
     for (const char* k : {"segacd", "sega cd", "sega-cd", "megacd", "mega cd", "mega-cd", "scd"})
@@ -359,10 +397,16 @@ struct CacheRec {
     int db;      // database entry or -1
 };
 
+// The cache remembers database entry numbers, so it's only valid for the same database.
+static std::string cacheHeader() {
+    return "#emugun-scan 2 " + std::to_string(sizeof(kDb) / sizeof(kDb[0]));
+}
+
 static std::map<std::string, CacheRec> loadCache(const std::string& file) {
     std::map<std::string, CacheRec> c;
     std::ifstream f(file);
     std::string line;
+    if (!std::getline(f, line) || line != cacheHeader()) return c;
     while (std::getline(f, line)) {
         // path \t size \t mtime \t system \t db
         std::vector<std::string> p;
@@ -422,12 +466,68 @@ static CacheRec identify(const std::string& path, const std::set<std::string>& c
     } else if (ext == "cue" || ext == "chd" || ext == "iso" || ext == "ccd" || ext == "m3u" || ext == "pbp" ||
                ext == "img") {
         if (ext == "img" && cueStems.count(lower(stripExt(path)))) return r;
+        if (ext != "pbp" && (isSaturnDisc(path) || (ext == "chd" && folderSaysSaturn(path)) ||
+                             (ext == "chd" && byTitle(System::PS1) < 0 && byTitle(System::Saturn) >= 0))) {
+            r.system = (int)System::Saturn;
+            r.db = byTitle(System::Saturn);
+            return r;
+        }
         bool scd = ext != "pbp" && (isSegaCdDisc(path) || ((ext == "chd") && folderSaysSegaCd(path)));
         if (!scd && byTitle(System::PS1) < 0 && byTitle(System::SegaCD) >= 0 && (ext == "chd")) scd = true;
         r.system = (int)(scd ? System::SegaCD : System::PS1);
         r.db = byTitle(scd ? System::SegaCD : System::PS1);
     }
     return r;
+}
+
+// "Policenauts (Japan) (Disc 1).cue", "(Disc 2)", ... in one folder become one entry (unless an
+// .m3u playlist already covers them). The discs are handed to the emulator as a playlist.
+static int discNumber(const std::string& file, std::string& rest) {
+    std::string l = lower(file);
+    size_t p = l.find("(disc ");
+    if (p == std::string::npos) return 0;
+    int n = std::atoi(l.c_str() + p + 6);
+    size_t close = l.find(')', p);
+    if (n <= 0 || close == std::string::npos) return 0;
+    rest = l.substr(0, p) + l.substr(close + 1);
+    return n;
+}
+
+static std::string stripDisc(const std::string& title) {
+    std::string l = lower(title);
+    size_t p = l.find(" (disc ");
+    if (p == std::string::npos) return title;
+    size_t close = l.find(')', p);
+    return title.substr(0, p) + (close == std::string::npos ? "" : title.substr(close + 1));
+}
+
+static void groupDiscs(std::vector<GameEntry>& games) {
+    std::map<std::string, std::vector<std::pair<int, size_t>>> groups;
+    for (size_t i = 0; i < games.size(); ++i) {
+        std::string rest;
+        int n = discNumber(baseName(games[i].path), rest);
+        if (n > 0) groups[dirOf(games[i].path) + "/" + rest + "#" + std::to_string((int)games[i].system)].push_back({n, i});
+    }
+    std::vector<bool> drop(games.size(), false);
+    for (auto& kv : groups) {
+        auto& v = kv.second;
+        if (v.size() < 2) continue;
+        std::sort(v.begin(), v.end());
+        GameEntry& first = games[v[0].second];
+        first.discs.clear();
+        for (auto& d : v) {
+            first.discs.push_back(games[d.second].path);
+            if (d.second != v[0].second) {
+                drop[d.second] = true;
+                if (games[d.second].gunGame) first.gunGame = true;
+            }
+        }
+        first.title = stripDisc(first.title);
+    }
+    std::vector<GameEntry> kept;
+    for (size_t i = 0; i < games.size(); ++i)
+        if (!drop[i]) kept.push_back(std::move(games[i]));
+    games.swap(kept);
 }
 
 std::vector<GameEntry> scanGames(const std::string& dir, const std::string& cacheFile, const GunMarks& marks) {
@@ -477,6 +577,9 @@ std::vector<GameEntry> scanGames(const std::string& dir, const std::string& cach
             g.gunGame = true;
             g.gun = gunFromCode(e.gun);
             g.title = e.title;
+            std::string fl = e.flags ? e.flags : "";
+            g.padGame = fl.find("pad") != std::string::npos;
+            g.gunPort2 = fl.find("port2") != std::string::npos;
             // Keep disc numbers etc. from the file name visible.
             std::string fn = baseName(f);
             size_t disc = lower(fn).find("(disc");
@@ -495,13 +598,15 @@ std::vector<GameEntry> scanGames(const std::string& dir, const std::string& cach
         out.push_back(g);
     }
 
-    if (FILE* cf = std::fopen(cacheFile.c_str(), "w")) {
+    if (FILE* cf = cacheFile.empty() ? nullptr : std::fopen(cacheFile.c_str(), "w")) {
+        std::fprintf(cf, "%s\n", cacheHeader().c_str());
         for (auto& c : newCache)
             std::fprintf(cf, "%s\t%lld\t%lld\t%d\t%d\n", c.first.c_str(), c.second.size, c.second.mtime, c.second.system,
                          c.second.db);
         std::fclose(cf);
     }
 
+    groupDiscs(out);
     std::sort(out.begin(), out.end(), [](const GameEntry& a, const GameEntry& b) {
         if (a.system != b.system) return a.system < b.system;
         return lower(a.title) < lower(b.title);

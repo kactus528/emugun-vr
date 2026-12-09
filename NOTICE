@@ -55,3 +55,4 @@ runtime as separate libraries; each core's source is linked):
     SwanStation       GPL-3.0   https://github.com/libretro/swanstation
     Genesis Plus GX   non-commercial license   https://github.com/libretro/Genesis-Plus-GX
     FCEUmm            GPL-2.0   https://github.com/libretro/libretro-fceumm
+    Beetle Saturn     GPL-2.0   https://github.com/libretro/beetle-saturn-libretro

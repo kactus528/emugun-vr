@@ -226,6 +226,9 @@ struct App {
         emu.setOption("genesis_plus_gx_gun_cursor", "disabled");
         emu.setOption("fceumm_zapper_mode", "clightgun");
         emu.setOption("fceumm_show_crosshair", "disabled");
+        // Beetle Saturn: light gun input, no core crosshair.
+        emu.setOption("beetle_saturn_virtuagun_input", "Lightgun");
+        emu.setOption("beetle_saturn_virtuagun_crosshair", "Off");
     }
 
     bool biosPresent() {
@@ -446,6 +449,30 @@ struct App {
         buildLibrary();
     }
 
+    // The left controller works as the game's gamepad (stick = D-pad, X/Y/grip/trigger = buttons).
+    bool leftPadActive() const {
+        if (!haveCurrent || !emu.running() || calStep || settings.leftPad == 2) return false;
+        if (settings.player2Gun && current.twoGuns && !online()) return false;  // left hand is player 2's gun
+        return settings.leftPad == 1 || current.padGame;
+    }
+
+    uint16_t leftPadBits() const {
+        const HandInput& in = xr.hands[0];
+        auto bit = [](unsigned id) { return (uint16_t)(1u << id); };
+        uint16_t b = 0;
+        if (in.stick.y > 0.5f) b |= bit(RETRO_DEVICE_ID_JOYPAD_UP);
+        if (in.stick.y < -0.5f) b |= bit(RETRO_DEVICE_ID_JOYPAD_DOWN);
+        if (in.stick.x < -0.5f) b |= bit(RETRO_DEVICE_ID_JOYPAD_LEFT);
+        if (in.stick.x > 0.5f) b |= bit(RETRO_DEVICE_ID_JOYPAD_RIGHT);
+        // Bottom face button / confirm (Saturn A, PS1 Cross, NES B), the next one (Saturn B, PS1 Circle).
+        if (in.primary) b |= bit(RETRO_DEVICE_ID_JOYPAD_B);
+        if (in.secondary) b |= bit(RETRO_DEVICE_ID_JOYPAD_A);
+        if (in.grip > 0.6f) b |= bit(RETRO_DEVICE_ID_JOYPAD_R);   // Saturn C
+        if (in.trigger > 0.6f) b |= bit(RETRO_DEVICE_ID_JOYPAD_L);  // Saturn Z
+        if (in.stickClick) b |= bit(RETRO_DEVICE_ID_JOYPAD_START);
+        return b;
+    }
+
     // Calibration / settings profile of the game that's running.
     int profileIdx() const {
         if (!haveCurrent) return frameHw ? 1 : 0;
@@ -455,6 +482,7 @@ struct App {
         case System::MasterSystem: return 3;
         case System::Genesis: return 4;
         case System::SegaCD: return 5;
+        case System::Saturn: return 6;
         default: return 0;
         }
     }
@@ -623,6 +651,16 @@ struct App {
             {"Online play...", {}, [this](int) { buildNetPanel(); openPanel(netP); }},
             {"Resume", {}, [this](int) { closePanels(); }},
             {"Reset game", {}, [this](int) { emu.reset(); closePanels(); }},
+            {"Change disc", [this] {
+                 int n = emu.discCount();
+                 if (!emu.running() || n < 2) return std::string("-");
+                 return "Disc " + std::to_string(emu.discIndex() + 1) + " of " + std::to_string(n);
+             },
+             [this](int d) {
+                 int n = emu.discCount();
+                 if (!emu.running() || n < 2) return;
+                 emu.changeDisc((emu.discIndex() + (d == 0 ? 1 : d) + n) % n);
+             }},
             {"Eject game", {}, [this](int) { emu.unload(); haveFrame = false; idleKey.clear(); closePanels(); }},
             {"Games folders", [this] { return foldersLabel(); }, [this](int) { buildFoldersPanel(); openPanel(foldersP); }},
             {"BIOS folder", [&S] { return S.biosDir.empty() ? std::string("built-in") : shortPath(S.biosDir); },
@@ -780,6 +818,11 @@ struct App {
              toggle(settings.coverHoldToHide)},
             {"Set standing height", {}, [this](int) { if (xr.headValid) standingHeight = xr.head.p.y; }},
             {"Stick movement", [&S, onOff] { return onOff(S.stickMove); }, toggle(settings.stickMove)},
+            {"Left controller gamepad", [&S] {
+                 const char* n[] = {"Games that need it", "Always", "Off"};
+                 return std::string(n[std::clamp(S.leftPad, 0, 2)]);
+             },
+             [this](int d) { settings.leftPad = (settings.leftPad + (d < 0 ? 2 : 1)) % 3; saveSettings(); }},
             {"Move speed", [this, fmt] { return fmt("%.2f m/s", settings.moveSpeed); },
              [this](int d) { settings.moveSpeed = std::clamp(settings.moveSpeed + d * 0.25f, 0.25f, 3.0f); saveSettings(); }},
             {"Snap turn", [&S] { return S.snapTurnDeg ? std::to_string(S.snapTurnDeg) + " deg" : std::string("Off"); },
@@ -1057,7 +1100,7 @@ struct App {
             Vec3 f = xr.head.q.rotate({0, 0, -1});
             f = normalize(Vec3(f.x, 0, f.z));
             Vec3 r = cross(f, {0, 1, 0});
-            if (settings.stickMove) {
+            if (settings.stickMove && !leftPadActive()) {
                 Vec2 st = xr.hands[0].stick;
                 if (std::fabs(st.x) > 0.2f || std::fabs(st.y) > 0.2f)
                     home.p = home.p - (r * st.x + f * st.y) * (settings.moveSpeed * dt);
@@ -1181,8 +1224,12 @@ struct App {
             g.reload = s.grip;
             g.auxA = in.primary;
             g.auxB = in.secondary;
+            // The Virtua Gun has a Start button (Virtua Cop starts with it): right B.
+            if (haveCurrent && current.system == System::Saturn) g.start = in.secondary;
             if (s.trigEdge && emu.running()) xr.haptic(h, 0.55f, 0.04f);
         }
+
+        if (leftPadActive()) frame.gun[0].pad = leftPadBits();
 
         calRightOk = calHaveShot;
         calLeftOk = calRawValid;

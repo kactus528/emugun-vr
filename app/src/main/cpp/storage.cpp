@@ -108,7 +108,7 @@ int countBiosFiles(const std::string& dir) {
     if (!d) return 0;
     while (dirent* e = readdir(d)) {
         std::string l = lower(e->d_name);
-        if (l.size() > 4 && l.substr(l.size() - 4) == ".bin" && (l.rfind("scph", 0) == 0 || l.rfind("psx", 0) == 0))
+        if (l.size() > 4 && l.substr(l.size() - 4) == ".bin" && (l.rfind("scph", 0) == 0 || l.rfind("psx", 0) == 0 || l.rfind("bios_cd", 0) == 0 || l == "sega_101.bin" || l == "mpr-17933.bin"))
             ++n;
     }
     closedir(d);

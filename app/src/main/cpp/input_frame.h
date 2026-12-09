@@ -13,6 +13,7 @@ struct GunState {
     bool auxA = false;         // GunCon A
     bool auxB = false;         // GunCon B
     bool start = false;
+    uint16_t pad = 0;          // this player's gamepad: libretro RETRO_DEVICE_ID_JOYPAD_* bits
 };
 
 struct InputFrame {

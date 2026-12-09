@@ -19,6 +19,7 @@ WireGun WireGun::from(const GunState& g) {
     w.y = g.y;
     w.flags = (g.offscreen ? 1 : 0) | (g.trigger ? 2 : 0) | (g.reload ? 4 : 0) | (g.auxA ? 8 : 0) |
               (g.auxB ? 16 : 0) | (g.start ? 32 : 0);
+    w.pad = g.pad;
     return w;
 }
 
@@ -32,6 +33,7 @@ GunState WireGun::to() const {
     g.auxA = flags & 8;
     g.auxB = flags & 16;
     g.start = flags & 32;
+    g.pad = pad;
     return g;
 }
 
@@ -182,6 +184,7 @@ std::vector<uint8_t> Link::input(uint32_t session, uint32_t first, const std::ve
         w.put(x.x);
         w.put(x.y);
         w.put(x.flags);
+        w.put(x.pad);
     }
     return w.b;
 }

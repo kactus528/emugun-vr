@@ -62,6 +62,7 @@ void Settings::load(const std::string& path) {
         else if (k == "floorGrid") floorGrid = i;
         else if (k == "refreshRate2") refreshRate = i;
         else if (k == "stickMove") stickMove = i;
+        else if (k == "leftPad") leftPad = i;
         else if (k == "moveSpeed") moveSpeed = fl;
         else if (k == "snapTurnDeg") snapTurnDeg = i;
     }
@@ -88,7 +89,7 @@ void Settings::save(const std::string& path) const {
     std::fprintf(f, "upscaler=%d\n", upscaler);
     std::fprintf(f, "hdCrop=%d\nshowAllGames=%d\nlibTab=%d\n", hdCrop, showAllGames, libTab);
     std::fprintf(f, "scanlines2=%d\nfloorGrid=%d\nrefreshRate2=%d\n", scanlines, floorGrid, refreshRate);
-    std::fprintf(f, "stickMove=%d\nmoveSpeed=%.2f\nsnapTurnDeg=%d\n", stickMove, moveSpeed, snapTurnDeg);
+    std::fprintf(f, "stickMove=%d\nmoveSpeed=%.2f\nsnapTurnDeg=%d\nleftPad=%d\n", stickMove, moveSpeed, snapTurnDeg, leftPad);
     std::fclose(f);
     std::rename(tmp.c_str(), path.c_str());
 }

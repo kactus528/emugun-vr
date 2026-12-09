@@ -52,6 +52,10 @@ public:
     // go by, so at 120 Hz every game frame is shown exactly twice.
     void grantFrames(int n);
     double fps() const { return fps_.load(); }
+    // Multi-disc games. discCount() is 0 when the running game can't change discs.
+    int discCount() const { return discCount_.load(); }
+    int discIndex() const { return discIndex_.load(); }
+    void changeDisc(int index);
 
     void submitInput(const InputFrame& f);
     bool fetchFrame(uint64_t& lastSeq, const std::function<void(const FrameView&)>& upload);
@@ -111,6 +115,7 @@ private:
     uint64_t ramHash();
 
     Paths paths_;
+    Core* loadingCore_ = nullptr;  // core whose environment calls are being handled (for disc control)
     std::thread thread_;
     std::atomic<bool> quit_{false};
     std::atomic<bool> paused_{false};
@@ -125,6 +130,10 @@ private:
     bool player2_ = false;
     std::vector<uint8_t> romData_;
     std::atomic<double> fps_{60.0};
+    std::atomic<int> discCount_{0}, discIndex_{0};
+    int discInsertIn_ = 0;  // frames until the new disc goes in (the tray stays open a moment)
+    std::string contentPath_;
+    void refreshDiscs();
     std::atomic<int> pending_{0};
     int pixelFormat_ = 0;
 

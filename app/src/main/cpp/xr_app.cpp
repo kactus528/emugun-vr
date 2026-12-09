@@ -44,6 +44,9 @@ bool XrApp::init(android_app* app) {
         if (!std::strcmp(e.extensionName, XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME)) {
             hasRefreshExt_ = true;
             enable.push_back(XR_FB_DISPLAY_REFRESH_RATE_EXTENSION_NAME);
+        } else if (!std::strcmp(e.extensionName, XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME)) {
+            hasPerfExt_ = true;
+            enable.push_back(XR_EXT_PERFORMANCE_SETTINGS_EXTENSION_NAME);
         }
 
     XrInstanceCreateInfoAndroidKHR android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
@@ -346,7 +349,17 @@ bool XrApp::pollEvents() {
             if (state_ == XR_SESSION_STATE_READY) {
                 XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
                 bi.primaryViewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-                if (XR_SUCCEEDED(xrBeginSession(session_, &bi))) running_ = true;
+                if (XR_SUCCEEDED(xrBeginSession(session_, &bi))) {
+                    running_ = true;
+                    // Emulators are CPU-heavy (the Saturn especially): ask for the high sustained clocks.
+                    PFN_xrPerfSettingsSetPerformanceLevelEXT setPerf = nullptr;
+                    if (hasPerfExt_ &&
+                        XR_SUCCEEDED(xrGetInstanceProcAddr(instance_, "xrPerfSettingsSetPerformanceLevelEXT",
+                                                           (PFN_xrVoidFunction*)&setPerf)) && setPerf) {
+                        setPerf(session_, XR_PERF_SETTINGS_DOMAIN_CPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT);
+                        setPerf(session_, XR_PERF_SETTINGS_DOMAIN_GPU_EXT, XR_PERF_SETTINGS_LEVEL_SUSTAINED_HIGH_EXT);
+                    }
+                }
             } else if (state_ == XR_SESSION_STATE_STOPPING) {
                 xrEndSession(session_);
                 running_ = false;

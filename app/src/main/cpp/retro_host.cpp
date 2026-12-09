@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstring>
 #include <dlfcn.h>
@@ -34,6 +35,8 @@ struct RetroHost::Core {
     void (*unload_game)();
     void* (*get_memory_data)(unsigned);
     size_t (*get_memory_size)(unsigned);
+    retro_disk_control_callback disk{};  // set by multi-disc cores
+    bool hasDisk = false;
     bool initialized = false;
 };
 
@@ -116,6 +119,28 @@ void RetroHost::setPlayer2(bool enabled) {
 }
 void RetroHost::setSystemDir(const std::string& dir) {
     push(cmdMutex_, cmds_, [this, dir] { paths_.systemDir = dir; });
+}
+
+void RetroHost::refreshDiscs() {
+    if (!core_ || !core_->hasDisk || !core_->disk.get_num_images) {
+        discCount_ = 0;
+        return;
+    }
+    discCount_ = (int)core_->disk.get_num_images();
+    discIndex_ = (int)core_->disk.get_image_index();
+}
+
+void RetroHost::changeDisc(int index) {
+    push(cmdMutex_, cmds_, [this, index] {
+        if (!loaded_ || !core_ || !core_->hasDisk || index < 0 || index >= discCount_.load()) return;
+        if (netActive_) { setStatus("Discs can't be changed during online play."); return; }
+        // Open the tray, swap, and close it again a second later (games watch the lid).
+        core_->disk.set_eject_state(true);
+        core_->disk.set_image_index((unsigned)index);
+        discIndex_ = index;
+        discInsertIn_ = 60;
+        setStatus("Changing to disc " + std::to_string(index + 1) + "...");
+    });
 }
 
 void RetroHost::grantFrames(int n) {
@@ -214,6 +239,7 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
         std::lock_guard<std::mutex> l(optMutex_);
         optDirty_ = true;
     }
+    loadingCore_ = c;
     c->set_environment(cbEnv);
     if (!c->initialized) {
         c->init();
@@ -228,10 +254,22 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
     retro_system_info si{};
     c->get_system_info(&si);
     retro_game_info gi{};
-    gi.path = g.path.c_str();
+    contentPath_ = g.path;
+    if (g.discs.size() > 1) {
+        // Separate "(Disc N)" files: hand them to the core as a playlist so it can change discs.
+        std::string name;
+        for (char ch : g.title) name += (std::isalnum((unsigned char)ch) || ch == ' ' || ch == '-') ? ch : '_';
+        std::string m3u = paths_.saveDir + "/" + name + ".m3u";
+        if (FILE* f = std::fopen(m3u.c_str(), "w")) {
+            for (auto& d : g.discs) std::fprintf(f, "%s\n", d.c_str());
+            std::fclose(f);
+            contentPath_ = m3u;
+        }
+    }
+    gi.path = contentPath_.c_str();
     romData_.clear();
     if (!si.need_fullpath) {
-        FILE* f = std::fopen(g.path.c_str(), "rb");
+        FILE* f = std::fopen(contentPath_.c_str(), "rb");
         if (f) {
             std::fseek(f, 0, SEEK_END);
             long n = std::ftell(f);
@@ -253,6 +291,8 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
     }
     retro_system_av_info av{};
     c->get_system_av_info(&av);
+    discInsertIn_ = 0;
+    refreshDiscs();
     if (hwRequested_) {
         ensureCoreFbo(av.geometry.max_width, av.geometry.max_height);
         hwActive_ = true;
@@ -282,6 +322,8 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
     if (g.core == "pcsx_rearmed" &&
         !has({"scph5501.bin", "scph5500.bin", "scph5502.bin", "scph1001.bin", "scph7001.bin", "scph101.bin", "psxonpsp660.bin"}))
         setStatus("Playing " + g.title + " (no BIOS found - using built-in HLE BIOS)");
+    else if (g.system == System::Saturn && !has({"sega_101.bin", "mpr-17933.bin"}))
+        setStatus("Saturn games need a BIOS: put sega_101.bin (Japan) or mpr-17933.bin (USA/Europe) in your BIOS folder.");
     else if (g.system == System::SegaCD && !has({"bios_CD_U.bin", "bios_CD_E.bin", "bios_CD_J.bin"}))
         setStatus("Sega CD games need a BIOS: put bios_CD_U.bin (or _E / _J) in your BIOS folder.");
     else
@@ -295,6 +337,8 @@ void RetroHost::doUnload() {
     if (hwActive_ && hw_.context_destroy) hw_.context_destroy();
     hwActive_ = hwRequested_ = false;
     loaded_ = false;
+    discCount_ = 0;
+    discIndex_ = 0;
     core_ = nullptr;
     {
         std::lock_guard<std::mutex> l(frameMutex_);
@@ -386,6 +430,11 @@ void RetroHost::threadMain() {
         } else {
             pending_.fetch_sub(1);
             core_->run();
+        }
+        if (discInsertIn_ > 0 && --discInsertIn_ == 0 && core_ && core_->hasDisk) {
+            core_->disk.set_eject_state(false);
+            refreshDiscs();
+            setStatus("Disc " + std::to_string(discIndex_.load() + 1) + " is in. Playing " + game_.title);
         }
 
         if (clock::now() - lastSave > std::chrono::seconds(30)) {
@@ -634,6 +683,12 @@ bool RetroHost::env(unsigned cmd, void* data) {
     }
     case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT:
         return true;
+    case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE:
+        if (loadingCore_ && data) {
+            loadingCore_->disk = *(const retro_disk_control_callback*)data;
+            loadingCore_->hasDisk = true;
+        }
+        return true;
     case RETRO_ENVIRONMENT_GET_LANGUAGE:
         *(unsigned*)data = RETRO_LANGUAGE_ENGLISH;
         return true;
@@ -753,7 +808,14 @@ void RetroHost::inputPoll() {
 }
 
 int16_t RetroHost::inputState(unsigned port, unsigned device, unsigned index, unsigned id) {
-    if (port > 3 || (device & RETRO_DEVICE_MASK) != RETRO_DEVICE_LIGHTGUN) return 0;
+    if (port > 3) return 0;
+    if ((device & RETRO_DEVICE_MASK) == RETRO_DEVICE_JOYPAD) {
+        // Gamepads: port 1 is player 1's pad, port 2 player 2's. Ports with a gun ignore it.
+        uint16_t pad = cur_.gun[port & 1].pad;
+        if (id == RETRO_DEVICE_ID_JOYPAD_MASK) return (int16_t)pad;
+        return id < 16 ? (pad >> id) & 1 : 0;
+    }
+    if ((device & RETRO_DEVICE_MASK) != RETRO_DEVICE_LIGHTGUN) return 0;
     // Guns can sit in any port (the NES Zapper and Sega guns use port 2). The first port the
     // game reads a gun from is player 1, the next is player 2. This is deterministic, so it's
     // the same on both headsets in online play.
@@ -1084,6 +1146,7 @@ void RetroHost::netPoll() {
                 g.x = r.get<int16_t>();
                 g.y = r.get<int16_t>();
                 g.flags = r.get<uint8_t>();
+                g.pad = r.get<uint16_t>();
                 if (!r.ok) break;
                 uint32_t f = first + i;
                 if (f + 64 >= netFrame_) remoteIn_[f] = g;

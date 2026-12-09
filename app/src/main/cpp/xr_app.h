@@ -86,6 +86,7 @@ private:
     XrSpace aimSpace_[2] = {};
 
     bool hasRefreshExt_ = false;
+    bool hasPerfExt_ = false;
     std::vector<float> rates_;
     PFN_xrEnumerateDisplayRefreshRatesFB pEnumRates_ = nullptr;
     PFN_xrRequestDisplayRefreshRateFB pRequestRate_ = nullptr;

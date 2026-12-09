@@ -14,11 +14,13 @@ struct Settings {
     int gunAngleDeg = 0;
     int gunconAdjustX = 0;        // fine trim, percent of screen width
     int gunconAdjustY = 0;
-    // Aim calibration per profile: 0 PS1 Classic, 1 PS1 HD, 2 NES, 3 Master System, 4 Genesis, 5 Sega CD.
-    // sent = scale * aimed + offset (screen units -1..1)
-    static constexpr int kProfiles = 6;
-    float calScaleX[kProfiles] = {1, 1, 1, 1, 1, 1}, calOffX[kProfiles] = {};
-    float calScaleY[kProfiles] = {1, 1, 1, 1, 1, 1}, calOffY[kProfiles] = {};
+    // Aim calibration per profile: 0 PS1 Classic, 1 PS1 HD, 2 NES, 3 Master System, 4 Genesis, 5 Sega CD,
+    // 6 Saturn. sent = scale * aimed + offset (screen units -1..1)
+    static constexpr int kProfiles = 7;
+    float calScaleX[kProfiles] = {1, 1, 1, 1, 1, 1, 1}, calOffX[kProfiles] = {};
+    float calScaleY[kProfiles] = {1, 1, 1, 1, 1, 1, 1}, calOffY[kProfiles] = {};
+    // Left controller as a gamepad: 0 = only for games that need one (e.g. Policenauts), 1 = always, 2 = never
+    int leftPad = 0;
     // Game list
     bool showAllGames = false;    // false = light gun games only
     int libTab = 0;               // System shown in the game list

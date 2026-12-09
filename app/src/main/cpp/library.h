@@ -5,8 +5,8 @@
 #include <string>
 #include <vector>
 
-enum class System { PS1, SegaCD, Genesis, MasterSystem, NES, Count };
-enum class Gun { GunCon, Justifier, Zapper, Phaser, Menacer, Justifiers, Count };
+enum class System { PS1, SegaCD, Genesis, MasterSystem, NES, Saturn, Count };
+enum class Gun { GunCon, Justifier, Zapper, Phaser, Menacer, Justifiers, VirtuaGun, Count };
 
 const char* systemName(System s);       // "PlayStation"
 const char* systemShort(System s);      // "PS1"
@@ -21,6 +21,9 @@ struct GameEntry {
     Gun gun = Gun::GunCon;
     bool gunGame = false;   // in the built-in light gun list (or marked by the player)
     bool marked = false;    // player marked it as a gun game / chose its gun
+    bool padGame = false;   // also needs a gamepad (e.g. Policenauts: adventure parts on the pad)
+    bool gunPort2 = false;  // the game only reads the gun from controller port 2
+    std::vector<std::string> discs;  // multi-disc game found as separate "(Disc N)" files, in order
     // Filled in when loading:
     std::string core;       // libretro core name
     unsigned gunDevice = 0; // libretro device id for the gun

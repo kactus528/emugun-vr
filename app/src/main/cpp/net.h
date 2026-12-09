@@ -10,12 +10,13 @@
 namespace net {
 
 constexpr uint16_t kPort = 7845;
-constexpr uint16_t kProto = 1;
+constexpr uint16_t kProto = 2;  // 2: gamepad buttons in input packets
 
 // One player's gun for one frame, packed for the wire.
 struct WireGun {
     int16_t x = 0, y = 0;
     uint8_t flags = 1;  // bit0 offscreen, 1 trigger, 2 reload, 3 A, 4 B, 5 start
+    uint16_t pad = 0;   // gamepad buttons
     static WireGun from(const GunState& g);
     GunState to() const;
 };

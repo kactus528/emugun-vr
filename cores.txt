@@ -5,3 +5,4 @@ pcsx_rearmed
 swanstation?
 genesis_plus_gx
 fceumm
+mednafen_saturn?
