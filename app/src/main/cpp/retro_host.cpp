@@ -35,6 +35,9 @@ struct RetroHost::Core {
     void (*unload_game)();
     void* (*get_memory_data)(unsigned);
     size_t (*get_memory_size)(unsigned);
+    size_t (*serialize_size)() = nullptr;
+    bool (*serialize)(void*, size_t) = nullptr;
+    bool (*unserialize)(const void*, size_t) = nullptr;
     retro_disk_control_callback disk{};  // set by multi-disc cores
     bool hasDisk = false;
     bool initialized = false;
@@ -114,6 +117,53 @@ void RetroHost::unload() {
 void RetroHost::reset() {
     push(cmdMutex_, cmds_, [this] { if (loaded_ && core_) core_->reset(); });
 }
+std::string stateFile(const std::string& saveDir, const GameEntry& g, int slot) {
+    std::string b = g.path.substr(g.path.find_last_of('/') + 1);
+    size_t dot = b.find_last_of('.');
+    if (dot != std::string::npos) b = b.substr(0, dot);
+    // States only load in the emulator that made them (HD and Classic PS1 differ).
+    return saveDir + "/states/" + b + "." + g.core + ".state" + std::to_string(slot);
+}
+
+void RetroHost::saveState(int slot) {
+    push(cmdMutex_, cmds_, [this, slot] {
+        if (!loaded_ || !core_) return;
+        if (netActive_) { setStatus("Save states are off during online play."); return; }
+        size_t n = core_->serialize_size ? core_->serialize_size() : 0;
+        std::vector<uint8_t> buf(n);
+        if (!n || !core_->serialize || !core_->serialize(buf.data(), n)) {
+            setStatus("This emulator can't save a state right now.");
+            return;
+        }
+        mkdir((paths_.saveDir + "/states").c_str(), 0775);
+        std::string p = stateFile(paths_.saveDir, game_, slot), tmp = p + ".tmp";
+        FILE* f = std::fopen(tmp.c_str(), "wb");
+        bool ok = f && std::fwrite(buf.data(), 1, n, f) == n;
+        if (f) ok = (std::fclose(f) == 0) && ok;
+        if (ok) ok = std::rename(tmp.c_str(), p.c_str()) == 0;
+        setStatus(ok ? "Saved state " + std::to_string(slot) + "." : "Couldn't write the save state.");
+        saveSram();
+    });
+}
+
+void RetroHost::loadState(int slot) {
+    push(cmdMutex_, cmds_, [this, slot] {
+        if (!loaded_ || !core_) return;
+        if (netActive_) { setStatus("Save states are off during online play."); return; }
+        std::string p = stateFile(paths_.saveDir, game_, slot);
+        FILE* f = std::fopen(p.c_str(), "rb");
+        if (!f) { setStatus("State " + std::to_string(slot) + " is empty."); return; }
+        std::fseek(f, 0, SEEK_END);
+        long n = std::ftell(f);
+        std::fseek(f, 0, SEEK_SET);
+        std::vector<uint8_t> buf(n > 0 ? (size_t)n : 0);
+        bool ok = n > 0 && std::fread(buf.data(), 1, buf.size(), f) == buf.size();
+        std::fclose(f);
+        ok = ok && core_->unserialize && core_->unserialize(buf.data(), buf.size());
+        setStatus(ok ? "Loaded state " + std::to_string(slot) + "." : "That state didn't load (made by another version?).");
+    });
+}
+
 void RetroHost::setPlayer2(bool enabled) {
     push(cmdMutex_, cmds_, [this, enabled] { player2_ = enabled; applyPorts(); });
 }
@@ -213,6 +263,10 @@ RetroHost::Core* RetroHost::getCore(const std::string& name) {
     SYM(get_memory_data, "retro_get_memory_data");
     SYM(get_memory_size, "retro_get_memory_size");
 #undef SYM
+    // Save states (optional).
+    *(void**)&c->serialize_size = dlsym(h, "retro_serialize_size");
+    *(void**)&c->serialize = dlsym(h, "retro_serialize");
+    *(void**)&c->unserialize = dlsym(h, "retro_unserialize");
     if (!ok) {
         delete c;
         return nullptr;

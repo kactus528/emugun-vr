@@ -21,6 +21,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <functional>
 #include <set>
 #include <string>
@@ -230,6 +231,17 @@ struct App {
             std::fclose(f);
         }
         emu.setSystemDir(systemDir);
+    }
+
+    int stateSlot = 1;  // 0..9
+    std::string stateLabel() const {
+        if (!haveCurrent || !emu.running()) return std::to_string(stateSlot);
+        std::string s = std::to_string(stateSlot);
+        struct stat st;
+        if (stat(stateFile(savesDir, current, stateSlot).c_str(), &st) != 0) return s + ": empty";
+        char t[32];
+        std::strftime(t, sizeof(t), "%b %d %H:%M", std::localtime(&st.st_mtime));
+        return s + ": " + t;
     }
 
     std::string biosLabel() const {
@@ -756,6 +768,18 @@ struct App {
             {"Online play...", {}, [this](int) { buildNetPanel(); openPanel(netP); }},
             {"Resume", {}, [this](int) { closePanels(); }},
             {"Reset game", {}, [this](int) { emu.reset(); closePanels(); }},
+            {"State slot", [this] { return stateLabel(); },
+             [this](int d) { stateSlot = (stateSlot + (d < 0 ? 9 : 1)) % 10; }},
+            {"Save state", {}, [this](int) {
+                 if (!emu.running()) return;
+                 emu.saveState(stateSlot);
+                 closePanels();
+             }},
+            {"Load state", {}, [this](int) {
+                 if (!emu.running()) return;
+                 emu.loadState(stateSlot);
+                 closePanels();
+             }},
             {"Change disc", [this] {
                  int n = emu.discCount();
                  if (!emu.running() || n < 2) return std::string("-");

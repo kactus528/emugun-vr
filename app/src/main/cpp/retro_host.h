@@ -26,6 +26,8 @@ struct FrameView {
     GLsync fence = nullptr;        // wait on this before sampling tex, then delete it
 };
 
+std::string stateFile(const std::string& saveDir, const GameEntry& g, int slot);
+
 class RetroHost {
 public:
     struct Paths {
@@ -56,6 +58,9 @@ public:
     int discCount() const { return discCount_.load(); }
     int discIndex() const { return discIndex_.load(); }
     void changeDisc(int index);
+    // Save states, per game and emulator, in <saves>/states.
+    void saveState(int slot);
+    void loadState(int slot);
 
     void submitInput(const InputFrame& f);
     bool fetchFrame(uint64_t& lastSeq, const std::function<void(const FrameView&)>& upload);
