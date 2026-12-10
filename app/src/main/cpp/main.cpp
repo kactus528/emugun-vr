@@ -25,6 +25,8 @@
 #include <set>
 #include <string>
 #include <sys/stat.h>
+#include <dirent.h>
+#include <unistd.h>
 
 namespace {
 
@@ -69,7 +71,7 @@ struct App {
     Panel menuP, libP, folderP, netP, foldersP;
     Keypad keypad;
     Panel* active = nullptr;
-    enum class Pending { None, Library, GamesFolder, BiosFolder } pendingOpen = Pending::None;
+    enum class Pending { None, Library, GamesFolder, BiosFolder, BiosFolders } pendingOpen = Pending::None;
 
     // Folder browser state
     std::string browsePath;
@@ -162,7 +164,79 @@ struct App {
         LOGI("paths: data=%s lib=%s", baseDir.c_str(), libDir.c_str());
     }
 
-    std::string biosDir() const { return settings.biosDir.empty() ? appBiosDir : settings.biosDir; }
+    // Emulators take one system folder, so the BIOS folders (and the app's own bios folder) are
+    // merged into <data>/system: files are copied over when new or changed. Earlier folders win.
+    std::string systemDir;
+    std::string biosDir() const { return systemDir; }
+
+    void syncBios() {
+        systemDir = baseDir + "/system";
+        mkdir(systemDir.c_str(), 0775);
+        std::vector<std::string> sources = settings.biosDirs;
+        sources.push_back(appBiosDir);
+        std::set<std::string> wanted;
+        uint64_t total = 0;
+        std::function<void(const std::string&, const std::string&, int)> copyDir =
+            [&](const std::string& src, const std::string& rel, int depth) {
+                DIR* d = opendir(src.c_str());
+                if (!d) return;
+                while (dirent* e = readdir(d)) {
+                    std::string n = e->d_name;
+                    if (n.empty() || n[0] == '.') continue;
+                    std::string from = src + "/" + n, relName = rel.empty() ? n : rel + "/" + n;
+                    struct stat st;
+                    if (stat(from.c_str(), &st) != 0) continue;
+                    if (S_ISDIR(st.st_mode)) {
+                        if (depth < 1) {  // one level of subfolders (some emulators keep BIOS in e.g. "dc/")
+                            mkdir((systemDir + "/" + relName).c_str(), 0775);
+                            copyDir(from, relName, depth + 1);
+                        }
+                        continue;
+                    }
+                    if (!S_ISREG(st.st_mode) || st.st_size > (32 << 20) || wanted.count(relName)) continue;
+                    if (total + (uint64_t)st.st_size > (512ull << 20)) continue;
+                    total += (uint64_t)st.st_size;
+                    wanted.insert(relName);
+                    std::string to = systemDir + "/" + relName;
+                    struct stat dt;
+                    if (stat(to.c_str(), &dt) == 0 && dt.st_size == st.st_size && dt.st_mtime >= st.st_mtime) continue;
+                    FILE* in = std::fopen(from.c_str(), "rb");
+                    FILE* out = in ? std::fopen(to.c_str(), "wb") : nullptr;
+                    if (in && out) {
+                        char buf[65536];
+                        size_t k;
+                        while ((k = std::fread(buf, 1, sizeof(buf), in)) > 0) std::fwrite(buf, 1, k, out);
+                    }
+                    if (out) std::fclose(out);
+                    if (in) std::fclose(in);
+                }
+                closedir(d);
+            };
+        for (auto& s : sources) copyDir(s, "", 0);
+        // Remove copies whose source folder was removed. Only files this app copied are touched
+        // (listed in .emugun-copied), in case an emulator keeps its own files here.
+        std::string manifest = systemDir + "/.emugun-copied";
+        if (FILE* f = std::fopen(manifest.c_str(), "r")) {
+            char line[1024];
+            while (std::fgets(line, sizeof(line), f)) {
+                std::string n = line;
+                while (!n.empty() && (n.back() == '\n' || n.back() == '\r')) n.pop_back();
+                if (!n.empty() && n.find("..") == std::string::npos && !wanted.count(n)) unlink((systemDir + "/" + n).c_str());
+            }
+            std::fclose(f);
+        }
+        if (FILE* f = std::fopen(manifest.c_str(), "w")) {
+            for (auto& n : wanted) std::fprintf(f, "%s\n", n.c_str());
+            std::fclose(f);
+        }
+        emu.setSystemDir(systemDir);
+    }
+
+    std::string biosLabel() const {
+        if (settings.biosDirs.empty()) return "built-in";
+        if (settings.biosDirs.size() == 1) return shortPath(settings.biosDirs[0]);
+        return std::to_string(settings.biosDirs.size()) + " folders";
+    }
 
     void initGraphics() {
         shader.build();
@@ -336,7 +410,7 @@ struct App {
                 g.core = st.core;
                 current = g;
                 haveCurrent = true;
-                emu.setSystemDir(biosDir());
+                syncBios();
                 applyCoreOptions();
                 if (xr.headValid) standingHeight = xr.head.p.y;
                 haveFrame = false;
@@ -436,6 +510,31 @@ struct App {
         foldersP.setItems(std::move(items));
     }
 
+    void buildBiosFoldersPanel() {
+        std::vector<PanelItem> items;
+        items.push_back({"+ Add a folder...", {}, [this](int) { openFolderBrowser(true); }});
+        for (size_t i = 0; i < settings.biosDirs.size(); ++i) {
+            std::string d = settings.biosDirs[i];
+            int n = storage::countBiosFiles(d);
+            items.push_back({shortPath(d) + " (" + std::to_string(n) + ")", [] { return std::string("remove"); },
+                             [this, d](int side) {
+                                 if (side < 0) return;
+                                 auto& v = settings.biosDirs;
+                                 v.erase(std::remove(v.begin(), v.end(), d), v.end());
+                                 saveSettings();
+                                 syncBios();
+                                 buildBiosFoldersPanel();
+                             }});
+        }
+        items.push_back({"Reload BIOS files", {}, [this](int) {
+                             syncBios();
+                             emu.setStatus("BIOS files reloaded from " + biosLabel() + ".");
+                         }});
+        foldersP.title = "BIOS FOLDERS";
+        foldersP.footer = "All folders are used together. Add one per system if you like.";
+        foldersP.setItems(std::move(items));
+    }
+
     void toggleMark(size_t i) {
         GameEntry& g = games[i];
         if (g.marked) {
@@ -492,7 +591,7 @@ struct App {
 
     void loadGame(size_t i) {
         if (i >= games.size()) return;
-        emu.setSystemDir(biosDir());
+        syncBios();
         if (xr.headValid) standingHeight = xr.head.p.y;
         GameEntry g = games[i];
         resolveCore(g, usingHd());
@@ -530,7 +629,8 @@ struct App {
 
     void openFolderBrowser(bool bios) {
         browseBios = bios;
-        std::string cur = bios ? settings.biosDir : (settings.gamesDirs.empty() ? "" : settings.gamesDirs.back());
+        std::string cur = bios ? (settings.biosDirs.empty() ? "" : settings.biosDirs.back())
+                               : (settings.gamesDirs.empty() ? "" : settings.gamesDirs.back());
         browsePath = !cur.empty() && storage::canList(cur) ? cur : storage::kRoot;
         if (!storage::hasPermission() && !askedPermission) {
             askedPermission = true;
@@ -542,11 +642,13 @@ struct App {
 
     void chooseFolder(const std::string& dir) {
         if (browseBios) {
-            settings.biosDir = dir;
+            if (!dir.empty() && dir != appBiosDir &&
+                std::find(settings.biosDirs.begin(), settings.biosDirs.end(), dir) == settings.biosDirs.end())
+                settings.biosDirs.push_back(dir);
             saveSettings();
-            emu.setSystemDir(biosDir());
+            syncBios();
             closePanels();
-            pendingOpen = Pending::Library;
+            pendingOpen = firstRun ? Pending::Library : Pending::BiosFolders;
             firstRun = false;
         } else {
             if (std::find(settings.gamesDirs.begin(), settings.gamesDirs.end(), dir) == settings.gamesDirs.end())
@@ -666,8 +768,7 @@ struct App {
              }},
             {"Eject game", {}, [this](int) { emu.unload(); haveFrame = false; idleKey.clear(); closePanels(); }},
             {"Games folders", [this] { return foldersLabel(); }, [this](int) { buildFoldersPanel(); openPanel(foldersP); }},
-            {"BIOS folder", [&S] { return S.biosDir.empty() ? std::string("built-in") : shortPath(S.biosDir); },
-             [this](int) { openFolderBrowser(true); }},
+            {"BIOS folders", [this] { return biosLabel(); }, [this](int) { buildBiosFoldersPanel(); openPanel(foldersP); }},
             {"Screen distance",
              [this, fmt] { return fmt("%.1f m", std::sqrt(settings.screenX * settings.screenX + settings.screenZ * settings.screenZ)); },
              [this](int d) {
@@ -1074,6 +1175,7 @@ struct App {
             Pending p = pendingOpen;
             pendingOpen = Pending::None;
             if (p == Pending::Library) openPanel(libP);
+            else if (p == Pending::BiosFolders) { buildBiosFoldersPanel(); openPanel(foldersP); }
             else openFolderBrowser(p == Pending::BiosFolder);
         }
 
@@ -1491,6 +1593,7 @@ void android_main(android_app* a) {
         app->initGraphics();
         app->rescan();
         app->emu.setEgl(app->xr.eglDisplay(), app->xr.eglConfig(), app->xr.eglContext());
+        app->syncBios();
         app->emu.start({app->libDir, app->biosDir(), app->savesDir});
         app->applyCoreOptions();
         if (app->settings.gamesDirs.empty()) {

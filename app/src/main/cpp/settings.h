@@ -6,7 +6,7 @@ struct Settings {
     std::string netLastIp;        // last address joined
     // Folders (chosen in the headset on first launch)
     std::vector<std::string> gamesDirs;  // every folder scanned for games
-    std::string biosDir;      // empty = built-in HLE BIOS only
+    std::vector<std::string> biosDirs;  // empty = built-in HLE BIOS only (plus the app's own bios folder)
     // Guns
     bool player2Gun = false;
     bool crosshair = true;
