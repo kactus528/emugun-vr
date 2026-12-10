@@ -86,6 +86,11 @@ void resolveCore(GameEntry& g, bool hd) {
         g.padDevice = RETRO_DEVICE_NONE;
         g.gunPort = 0;
         g.twoGuns = true;
+        if (g.gunPort2) {  // e.g. Policenauts with its GunCon patch: pad in port 1, gun in port 2
+            g.padDevice = RETRO_DEVICE_JOYPAD;
+            g.gunPort = 1;
+            g.twoGuns = false;
+        }
         break;
     case System::SegaCD:
     case System::Genesis:
@@ -317,19 +322,43 @@ static bool isSegaCdDisc(const std::string& path) {
     return false;
 }
 
-// Saturn discs start with "SEGA SEGASATURN " (offset 0 for 2048-byte sectors, 16 for raw 2352).
-static bool isSaturnDisc(const std::string& path) {
+// The game title from a Saturn disc header ("" if it isn't a Saturn disc).
+static std::string saturnTitle(const std::string& path) {
     std::string f = dataFile(path);
     std::string e = extOf(f);
-    if (e == "chd" || e == "pbp") return false;
+    if (e == "chd" || e == "pbp" || e == "m3u") return "";
     FILE* fp = std::fopen(f.c_str(), "rb");
-    if (!fp) return false;
-    char buf[64] = {};
+    if (!fp) return "";
+    char buf[256] = {};
     size_t n = std::fread(buf, 1, sizeof(buf), fp);
     std::fclose(fp);
     for (size_t off : {0u, 16u})
-        if (n >= off + 15 && std::memcmp(buf + off, "SEGA SEGASATURN", 15) == 0) return true;
-    return false;
+        if (n >= off + 0x60 + 112 && std::memcmp(buf + off, "SEGA SEGASATURN", 15) == 0) {
+            std::string t(buf + off + 0x60, 112);
+            for (char& c : t) if ((unsigned char)c < 32 || (unsigned char)c > 126) c = ' ';
+            return t.find_first_not_of(' ') == std::string::npos ? "saturn" : t;
+        }
+    return "";
+}
+
+// Finds a game by normalised title. Besides an exact match it accepts extra words after the
+// title ("policenauts english v1 0", "virtua cop disc 1"), taking the longest title that fits.
+static int lookupTitle(const Db& d, int sys, const std::string& key) {
+    if (key.empty()) return -1;
+    auto it = d.byKey.find({sys, key});
+    if (it != d.byKey.end()) return it->second;
+    int best = -1;
+    size_t bestLen = 0;
+    for (auto& kv : d.byKey) {
+        if (kv.first.first != sys) continue;
+        const std::string& k = kv.first.second;
+        if (k.size() < 5 || k.size() <= bestLen || key.size() <= k.size()) continue;
+        if (key.compare(0, k.size(), k) == 0 && key[k.size()] == ' ') {
+            best = kv.second;
+            bestLen = k.size();
+        }
+    }
+    return best;
 }
 
 static bool folderSaysSaturn(const std::string& path) {
@@ -399,7 +428,7 @@ struct CacheRec {
 
 // The cache remembers database entry numbers, so it's only valid for the same database.
 static std::string cacheHeader() {
-    return "#emugun-scan 2 " + std::to_string(sizeof(kDb) / sizeof(kDb[0]));
+    return "#emugun-scan 3 " + std::to_string(sizeof(kDb) / sizeof(kDb[0]));
 }
 
 static std::map<std::string, CacheRec> loadCache(const std::string& file) {
@@ -425,9 +454,14 @@ static CacheRec identify(const std::string& path, const std::set<std::string>& c
     std::string ext = extOf(path);
     std::string key = normTitle(cleanTitle(baseName(path)));
     const Db& d = db();
+    std::string headerKey;  // title read from the disc itself (Saturn)
     auto byTitle = [&](System s) {
-        auto it = d.byKey.find({(int)s, key});
-        return it == d.byKey.end() ? -1 : it->second;
+        for (const std::string& k : {key, headerKey}) {
+            int t = lookupTitle(d, (int)s, k);
+            if (t >= 0) return t;
+        }
+        // Discs kept in their own folder: ".../Policenauts/disc1.cue"
+        return lookupTitle(d, (int)s, normTitle(cleanTitle(baseName(dirOf(path)))));
     };
     auto byCrc = [&](System s, const std::vector<uint8_t>& data) {
         uint32_t c = crc32(data.data(), data.size());
@@ -458,15 +492,28 @@ static CacheRec identify(const std::string& path, const std::set<std::string>& c
         // A .bin is either a disc track (with a .cue next to it) or a Genesis cartridge.
         std::string stem = lower(stripExt(path));
         if (cueStems.count(stem) || lower(path).find("(track") != std::string::npos) return r;
+        headerKey = normTitle(saturnTitle(path));
+        if (!headerKey.empty()) {  // a Saturn disc image without its .cue
+            r.system = (int)System::Saturn;
+            r.db = byTitle(System::Saturn);
+            return r;
+        }
         std::vector<uint8_t> data;
         if (readFile(path, data, 8u << 20) && looksLikeGenesisRom(data)) {
             r.system = (int)System::Genesis;
             r.db = byCrc(System::Genesis, data);
         }
+    } else if (ext == "mdf") {
+        headerKey = normTitle(saturnTitle(path));
+        if (!headerKey.empty()) {
+            r.system = (int)System::Saturn;
+            r.db = byTitle(System::Saturn);
+        }
     } else if (ext == "cue" || ext == "chd" || ext == "iso" || ext == "ccd" || ext == "m3u" || ext == "pbp" ||
                ext == "img") {
         if (ext == "img" && cueStems.count(lower(stripExt(path)))) return r;
-        if (ext != "pbp" && (isSaturnDisc(path) || (ext == "chd" && folderSaysSaturn(path)) ||
+        if (ext != "pbp") headerKey = normTitle(saturnTitle(path));
+        if (ext != "pbp" && (!headerKey.empty() || (ext == "chd" && folderSaysSaturn(path)) ||
                              (ext == "chd" && byTitle(System::PS1) < 0 && byTitle(System::Saturn) >= 0))) {
             r.system = (int)System::Saturn;
             r.db = byTitle(System::Saturn);
@@ -482,23 +529,42 @@ static CacheRec identify(const std::string& path, const std::set<std::string>& c
 
 // "Policenauts (Japan) (Disc 1).cue", "(Disc 2)", ... in one folder become one entry (unless an
 // .m3u playlist already covers them). The discs are handed to the emulator as a playlist.
+// Accepts "(Disc 2)", "(Disc 2 of 3)", "Disc 2", "Disc2", "CD2", "(CD 2)", "Disk 2".
 static int discNumber(const std::string& file, std::string& rest) {
-    std::string l = lower(file);
-    size_t p = l.find("(disc ");
-    if (p == std::string::npos) return 0;
-    int n = std::atoi(l.c_str() + p + 6);
-    size_t close = l.find(')', p);
-    if (n <= 0 || close == std::string::npos) return 0;
-    rest = l.substr(0, p) + l.substr(close + 1);
-    return n;
+    std::string l = lower(stripExt(file));
+    for (const char* word : {"disc", "disk", "cd"}) {
+        size_t w = std::strlen(word);
+        for (size_t p = l.find(word); p != std::string::npos; p = l.find(word, p + 1)) {
+            if (p > 0 && std::isalnum((unsigned char)l[p - 1])) continue;
+            size_t q = p + w;
+            while (q < l.size() && (l[q] == ' ' || l[q] == '_' || l[q] == '-')) ++q;
+            if (q >= l.size() || !std::isdigit((unsigned char)l[q])) continue;
+            int n = std::atoi(l.c_str() + q);
+            size_t end = q;
+            while (end < l.size() && std::isdigit((unsigned char)l[end])) ++end;
+            if (end < l.size() && std::isalpha((unsigned char)l[end])) continue;
+            size_t start = p;
+            if (start > 0 && l[start - 1] == '(') {  // "(Disc 2 of 3)": drop the whole bracket
+                --start;
+                size_t close = l.find(')', end);
+                if (close != std::string::npos) end = close + 1;
+            }
+            if (n <= 0) continue;
+            rest = l.substr(0, start) + "#" + l.substr(end);
+            return n;
+        }
+    }
+    return 0;
 }
 
 static std::string stripDisc(const std::string& title) {
-    std::string l = lower(title);
-    size_t p = l.find(" (disc ");
-    if (p == std::string::npos) return title;
-    size_t close = l.find(')', p);
-    return title.substr(0, p) + (close == std::string::npos ? "" : title.substr(close + 1));
+    std::string rest;
+    if (!discNumber(title + ".x", rest)) return title;
+    size_t cut = rest.find('#');
+    // Keep the original capitalisation of the part before the disc number.
+    std::string out = title.substr(0, cut);
+    while (!out.empty() && (out.back() == ' ' || out.back() == '-' || out.back() == '_' || out.back() == '(')) out.pop_back();
+    return out.empty() ? title : out;
 }
 
 static void groupDiscs(std::vector<GameEntry>& games) {

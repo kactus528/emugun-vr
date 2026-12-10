@@ -28,7 +28,7 @@ The app has two PS1 renderers:
 Use your own dumps of games and BIOS. Nothing is bundled with the app.
 
 1. Allow storage access when the Quest asks. (If you miss the prompt, go to Quest **Settings → Apps → EmuGun VR → Permissions**.)
-2. Browse to your **games** folder and choose **USE THIS FOLDER**. Supported formats are `.cue`+`.bin`, `.chd`, `.pbp` and `.m3u`, and subfolders are scanned too.
+2. Browse to your **games** folder and choose **USE THIS FOLDER**. Supported formats are `.cue`+`.bin`, `.chd`, `.pbp`, `.m3u`, and for Saturn also a bare `.bin`, `.iso` or `.mdf`, and subfolders are scanned too.
 3. Browse to your **BIOS** folder (for example one holding `scph5501.bin`), or choose **Skip** to use the built-in HLE BIOS.
 4. Pick a game from the list.
 

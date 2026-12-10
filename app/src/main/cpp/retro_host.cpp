@@ -254,14 +254,34 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
     retro_system_info si{};
     c->get_system_info(&si);
     retro_game_info gi{};
-    contentPath_ = g.path;
+    // Beetle Saturn opens .cue/.ccd/.toc/.chd/.m3u only: give a bare disc image a one-track .cue.
+    auto loadable = [&](const std::string& path) {
+        if (g.system != System::Saturn) return path;
+        std::string ext = path.substr(path.find_last_of('.') + 1);
+        for (auto& ch : ext) ch = (char)std::tolower((unsigned char)ch);
+        if (ext != "bin" && ext != "img" && ext != "iso" && ext != "mdf") return path;
+        char head[32] = {};
+        if (FILE* f = std::fopen(path.c_str(), "rb")) {
+            std::fread(head, 1, sizeof(head), f);
+            std::fclose(f);
+        }
+        bool cooked = std::memcmp(head, "SEGA SEGASATURN", 15) == 0;  // 2048-byte sectors
+        std::string cue = paths_.saveDir + "/" + path.substr(path.find_last_of('/') + 1) + ".cue";
+        FILE* f = std::fopen(cue.c_str(), "w");
+        if (!f) return path;
+        std::fprintf(f, "FILE \"%s\" BINARY\n  TRACK 01 %s\n    INDEX 01 00:00:00\n", path.c_str(),
+                     cooked ? "MODE1/2048" : "MODE1/2352");
+        std::fclose(f);
+        return cue;
+    };
+    contentPath_ = loadable(g.path);
     if (g.discs.size() > 1) {
         // Separate "(Disc N)" files: hand them to the core as a playlist so it can change discs.
         std::string name;
         for (char ch : g.title) name += (std::isalnum((unsigned char)ch) || ch == ' ' || ch == '-') ? ch : '_';
         std::string m3u = paths_.saveDir + "/" + name + ".m3u";
         if (FILE* f = std::fopen(m3u.c_str(), "w")) {
-            for (auto& d : g.discs) std::fprintf(f, "%s\n", d.c_str());
+            for (auto& d : g.discs) std::fprintf(f, "%s\n", loadable(d).c_str());
             std::fclose(f);
             contentPath_ = m3u;
         }
