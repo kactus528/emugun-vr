@@ -323,6 +323,9 @@ struct App {
         emu.setOption("fceumm_show_crosshair", cross ? "enabled" : "disabled");
         emu.setOption("beetle_saturn_virtuagun_input", "Lightgun");
         emu.setOption("beetle_saturn_virtuagun_crosshair", cross ? "Cross" : "Off");
+        // Red in both ports, so it can't be mistaken for EmuGun's own (blue/orange) crosshair.
+        emu.setOption("beetle_saturn_crosshair_color_p1", "red");
+        emu.setOption("beetle_saturn_crosshair_color_p2", "red");
     }
 
     bool biosPresent() {
@@ -1074,7 +1077,7 @@ struct App {
             }
         };
         step(80, "1", "Aim your RIGHT gun at one of the outlined corners. Hold it still.", calRightOk ? 1 : 0);
-        step(124, "2", beamGun() ? "Point your LEFT controller at the emulator's small cross." :
+        step(124, "2", beamGun() ? "Point your LEFT controller at the emulator's cross." :
                                    "Point your LEFT controller at the GAME's cursor (or shot mark).", calLeftOk ? 1 : 0);
         step(168, "3", "Press the LEFT trigger.  (The right trigger is left for the game.)", -1);
         int y = 224;
@@ -1509,7 +1512,9 @@ struct App {
                 drawMesh(scene.unitBox, vp, beam, 0, 1,
                          s.pointing ? srgb(0xffffff) : moving ? srgb(0xffc857) : srgb(0xff3030));
             }
-            if (isGun && settings.crosshair && s.gunOnScreen && !active && !moveScreen) {
+            // While calibrating with the emulator's cross, EmuGun's own crosshair is hidden so
+            // there's only one cross to point at.
+            if (isGun && settings.crosshair && s.gunOnScreen && !active && !moveScreen && !(calStep && beamGun())) {
                 Vec3 c = s.hit + r.normal * 0.004f;
                 float L = r.hw * 0.07f, T = std::max(0.006f, r.hw * 0.008f);
                 drawMesh(scene.unitQuad, vp, basisMat(c, r.right, r.up, r.normal, L, T, 1), 0, 1, pc);
