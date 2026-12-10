@@ -21,6 +21,8 @@ struct Settings {
     float calScaleY[kProfiles] = {1, 1, 1, 1, 1, 1, 1}, calOffY[kProfiles] = {};
     // Left controller as a gamepad: 0 = only for games that need one (e.g. Policenauts), 1 = always, 2 = never
     int leftPad = 0;
+    // Show the emulator's own crosshair (where the game really sees the shot; not on PS1).
+    bool emuCrosshair = false;
     // Game list
     bool showAllGames = false;    // false = light gun games only
     int libTab = 0;               // System shown in the game list

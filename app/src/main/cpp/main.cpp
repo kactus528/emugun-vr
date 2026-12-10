@@ -281,6 +281,11 @@ struct App {
 
     void saveSettings() { settings.save(settingsPath); }
 
+    // Light-sensing guns (everything but the PS1 GunCon/Justifier, which report coordinates the
+    // game then interprets): the emulator's own crosshair is the truth for calibration.
+    bool beamGun() const { return haveCurrent && current.system != System::PS1; }
+    bool emuCrosshair() const { return beamGun() && (calStep || settings.emuCrosshair); }
+
     void applyCoreOptions() {
         const Settings& S = settings;
         // Classic (PCSX ReARMed)
@@ -307,15 +312,16 @@ struct App {
         // The HD core's own reticle shows its position, not where the game reads the shot,
         // so it's misleading; ours shows where you're really pointing.
         emu.setOption("swanstation_Controller_ShowCrosshair", "false");
-        // Genesis Plus GX (Master System / Genesis / Sega CD) and FCEUmm (NES): real light gun input,
-        // no core-drawn cursor (ours shows where you really point).
+        // Genesis Plus GX (Master System / Genesis / Sega CD), FCEUmm (NES) and Beetle Saturn emulate
+        // the gun's light sensing, so the crosshair they draw is exactly where the game sees the shot.
+        // It's shown while calibrating, and during play if "Emulator crosshair" is on.
+        bool cross = emuCrosshair();
         emu.setOption("genesis_plus_gx_gun_input", "lightgun");
-        emu.setOption("genesis_plus_gx_gun_cursor", "disabled");
+        emu.setOption("genesis_plus_gx_gun_cursor", cross ? "enabled" : "disabled");
         emu.setOption("fceumm_zapper_mode", "clightgun");
-        emu.setOption("fceumm_show_crosshair", "disabled");
-        // Beetle Saturn: light gun input, no core crosshair.
+        emu.setOption("fceumm_show_crosshair", cross ? "enabled" : "disabled");
         emu.setOption("beetle_saturn_virtuagun_input", "Lightgun");
-        emu.setOption("beetle_saturn_virtuagun_crosshair", "Off");
+        emu.setOption("beetle_saturn_virtuagun_crosshair", cross ? "Cross" : "Off");
     }
 
     bool biosPresent() {
@@ -890,6 +896,8 @@ struct App {
              [this](int) { settings.player2Gun = !settings.player2Gun; emu.setPlayer2(settings.player2Gun); saveSettings(); }},
             {"Crosshair", [&S, onOff] { return onOff(S.crosshair); },
              [this](int) { settings.crosshair = !settings.crosshair; applyCoreOptions(); saveSettings(); }},
+            {"Emulator crosshair", [&S, onOff] { return onOff(S.emuCrosshair); },
+             [this](int) { settings.emuCrosshair = !settings.emuCrosshair; applyCoreOptions(); saveSettings(); }},
             {"Laser sight", [&S, onOff] { return onOff(S.laser); }, toggle(settings.laser)},
             {"Gun angle", [&S] { return std::to_string(S.gunAngleDeg) + " deg"; },
              [this](int d) { settings.gunAngleDeg = std::clamp(settings.gunAngleDeg + d * 5, -30, 45); saveSettings(); }},
@@ -1012,7 +1020,7 @@ struct App {
             }
             if (var < 1e-4) return false;
             double a = cov / var, b = mg - a * ms;
-            if (a < 0.6 || a > 1.7) return false;
+            if (a < 0.4 || a > 2.5) return false;
             scale = (float)(1.0 / a);
             off = (float)(-b / a);
             return true;
@@ -1021,6 +1029,7 @@ struct App {
         bool okX = fit(calPS_U, calPG_U, sx, ox);
         bool okY = fit(calPS_V, calPG_V, sy, oy);
         calStep = 0;
+        applyCoreOptions();  // hides the calibration crosshair again
         if (!okX || !okY) {
             emu.setStatus("Calibration didn't look right - try again from the menu.");
             return;
@@ -1033,7 +1042,7 @@ struct App {
         settings.gunconAdjustX = settings.gunconAdjustY = 0;
         saveSettings();
         char b[96];
-        const char* pn[] = {"PS1 Classic", "PS1 HD", "NES", "Master System", "Genesis", "Sega CD"};
+        const char* pn[] = {"PS1 Classic", "PS1 HD", "NES", "Master System", "Genesis", "Sega CD", "Saturn"};
         std::snprintf(b, sizeof b, "Aim calibrated (%s): x%.2f y%.2f", pn[r], sx, sy);
         emu.setStatus(b);
         xr.haptic(1, 0.6f, 0.12f);
@@ -1062,7 +1071,8 @@ struct App {
             }
         };
         step(80, "1", "Aim your RIGHT gun at one of the outlined corners. Hold it still.", calRightOk ? 1 : 0);
-        step(124, "2", "Point your LEFT controller at the GAME's cursor (or shot mark).", calLeftOk ? 1 : 0);
+        step(124, "2", beamGun() ? "Point your LEFT controller at the emulator's small cross." :
+                                   "Point your LEFT controller at the GAME's cursor (or shot mark).", calLeftOk ? 1 : 0);
         step(168, "3", "Press the LEFT trigger.  (The right trigger is left for the game.)", -1);
         int y = 224;
         c.text(24, y, "Corners:", 2, 0xffffff);
