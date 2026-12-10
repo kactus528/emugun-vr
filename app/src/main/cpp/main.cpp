@@ -103,6 +103,7 @@ struct App {
 
     // Aim calibration wizard: 0 off, 1 first marker, 2 second marker
     int calStep = 0;
+    bool calOffered = false;  // calibration offered for the game that's starting
     bool calHaveShot = false;     // phase: false = shoot the marker, true = point at the hit mark
     float calShotU = 0, calShotV = 0;
     std::vector<float> calPS_U, calPS_V, calPG_U, calPG_V;  // pairs: sent vs where the game marked it
@@ -619,6 +620,7 @@ struct App {
             return;
         }
         lastGame = (int)i;
+        calOffered = false;
         current = g;
         haveCurrent = true;
         applyCoreOptions();
@@ -1039,6 +1041,7 @@ struct App {
         settings.calOffX[r] = ox;
         settings.calScaleY[r] = sy;
         settings.calOffY[r] = oy;
+        settings.calDone[r] = true;
         settings.gunconAdjustX = settings.gunconAdjustY = 0;
         saveSettings();
         char b[96];
@@ -1366,6 +1369,15 @@ struct App {
             // The Virtua Gun has a Start button (Virtua Cop starts with it): right B.
             if (haveCurrent && current.system == System::Saturn) g.start = in.secondary;
             if (s.trigEdge && emu.running()) xr.haptic(h, 0.55f, 0.04f);
+        }
+
+        // First game on a light-sensing system: calibrate right away, while it boots.
+        if (!calOffered && !calStep && haveFrame && emu.running() && beamGun() && !active && !online() &&
+            !settings.calDone[profileIdx()]) {
+            calOffered = true;
+            startCalibration();
+            emu.setStatus(std::string("First ") + systemName(current.system) +
+                          " game: line up your aim now (left Menu button skips).");
         }
 
         if (leftPadActive()) frame.gun[0].pad = leftPadBits();

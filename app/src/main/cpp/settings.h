@@ -19,6 +19,7 @@ struct Settings {
     static constexpr int kProfiles = 7;
     float calScaleX[kProfiles] = {1, 1, 1, 1, 1, 1, 1}, calOffX[kProfiles] = {};
     float calScaleY[kProfiles] = {1, 1, 1, 1, 1, 1, 1}, calOffY[kProfiles] = {};
+    bool calDone[kProfiles] = {};  // calibrated at least once (else it's offered when a game starts)
     // Left controller as a gamepad: 0 = only for games that need one (e.g. Policenauts), 1 = always, 2 = never
     int leftPad = 0;
     // Show the emulator's own crosshair (where the game really sees the shot; not on PS1).

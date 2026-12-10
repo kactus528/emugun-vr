@@ -39,6 +39,7 @@ void Settings::load(const std::string& path) {
             else if (n == "calOffX") calOffX[r] = fl;
             else if (n == "calScaleY") calScaleY[r] = fl;
             else if (n == "calOffY") calOffY[r] = fl;
+            else if (n == "calDone") calDone[r] = i;
         }
         else if (k == "physicalDuck") physicalDuck = i;
         else if (k == "duckDepthCm") duckDepthCm = i;
@@ -84,6 +85,11 @@ void Settings::save(const std::string& path) const {
     for (int r = 0; r < kProfiles; ++r)
         std::fprintf(f, "calScaleX%d=%.5f\ncalOffX%d=%.5f\ncalScaleY%d=%.5f\ncalOffY%d=%.5f\n", r, calScaleX[r], r,
                      calOffX[r], r, calScaleY[r], r, calOffY[r]);
+    for (int r = 0; r < kProfiles; ++r) {
+        // Older settings files: a saved correction means it was calibrated.
+        bool done = calDone[r] || calScaleX[r] != 1 || calScaleY[r] != 1 || calOffX[r] != 0 || calOffY[r] != 0;
+        std::fprintf(f, "calDone%d=%d\n", r, (int)done);
+    }
     std::fprintf(f, "physicalDuck=%d\nduckDepthCm=%d\ncoverButton=%d\ncoverHoldToHide=%d\n", physicalDuck,
                  duckDepthCm, coverButton, coverHoldToHide);
     std::fprintf(f, "screenX=%.3f\nscreenY=%.3f\nscreenZ=%.3f\nscreenYaw=%.2f\nscreenWidth=%.2f\n", screenX, screenY,
