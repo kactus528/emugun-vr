@@ -511,7 +511,7 @@ static CacheRec identify(const std::string& path, const std::set<std::string>& c
         }
     } else if (ext == "cue" || ext == "chd" || ext == "iso" || ext == "ccd" || ext == "m3u" || ext == "pbp" ||
                ext == "img") {
-        if (ext == "img" && cueStems.count(lower(stripExt(path)))) return r;
+        if (ext != "cue" && ext != "m3u" && cueStems.count(lower(stripExt(path)))) return r;  // a .cue's track
         if (ext != "pbp") headerKey = normTitle(saturnTitle(path));
         if (ext != "pbp" && (!headerKey.empty() || (ext == "chd" && folderSaysSaturn(path)) ||
                              (ext == "chd" && byTitle(System::PS1) < 0 && byTitle(System::Saturn) >= 0))) {
@@ -529,9 +529,19 @@ static CacheRec identify(const std::string& path, const std::set<std::string>& c
 
 // "Policenauts (Japan) (Disc 1).cue", "(Disc 2)", ... in one folder become one entry (unless an
 // .m3u playlist already covers them). The discs are handed to the emulator as a playlist.
-// Accepts "(Disc 2)", "(Disc 2 of 3)", "Disc 2", "Disc2", "CD2", "(CD 2)", "Disk 2".
+// Accepts "(Disc 2)", "(Disc 2 of 3)", "Disc 2", "Disc2", "CD2", "(CD 2)", "Disk 2", "(D2)", "[D2]".
 static int discNumber(const std::string& file, std::string& rest) {
     std::string l = lower(stripExt(file));
+    for (size_t p = 0; p + 3 < l.size(); ++p) {
+        if ((l[p] != '(' && l[p] != '[') || l[p + 1] != 'd' || !std::isdigit((unsigned char)l[p + 2])) continue;
+        size_t end = p + 2;
+        while (end < l.size() && std::isdigit((unsigned char)l[end])) ++end;
+        if (end >= l.size() || (l[end] != ')' && l[end] != ']')) continue;
+        int n = std::atoi(l.c_str() + p + 2);
+        if (n <= 0) continue;
+        rest = l.substr(0, p) + "#" + l.substr(end + 1);
+        return n;
+    }
     for (const char* word : {"disc", "disk", "cd"}) {
         size_t w = std::strlen(word);
         for (size_t p = l.find(word); p != std::string::npos; p = l.find(word, p + 1)) {
@@ -557,33 +567,85 @@ static int discNumber(const std::string& file, std::string& rest) {
     return 0;
 }
 
-int discNumberOf(const std::string& path) {
+// Each disc may sit in its own folder ("(D1)Policenauts/", "(D2)Policenauts/"): then discs are
+// grouped by the folder above, with the disc number taken out of the folder name.
+static std::string discGroupDir(const std::string& path) {
+    std::string dir = dirOf(path), fr;
+    if (discNumber(baseName(dir) + ".x", fr) > 0) return dirOf(dir) + "/" + fr;
+    return dir;
+}
+
+// Disc number from the file name, or else from its folder ("(D2)Policenauts/POLICENAUTS.cue").
+static int discNumberPath(const std::string& path, std::string& key) {
     std::string rest;
-    return discNumber(baseName(path), rest);
+    int n = discNumber(baseName(path), rest);
+    if (n > 0) {
+        key = discGroupDir(path) + "/" + rest;
+        return n;
+    }
+    std::string dir = dirOf(path), fr;
+    n = discNumber(baseName(dir) + ".x", fr);
+    if (n > 0) key = dirOf(dir) + "/" + fr + "/" + lower(baseName(path));
+    return n;
+}
+
+int discNumberOf(const std::string& path) {
+    std::string key;
+    return discNumberPath(path, key);
 }
 
 std::vector<std::string> siblingDiscs(const std::string& path) {
+    std::string want;
+    if (discNumberPath(path, want) <= 0) return {};
     std::vector<std::pair<int, std::string>> found;
-    if (discNumberOf(path) <= 0) return {};
-    std::string dir = dirOf(path), want = saveBaseName(path), ext = extOf(path);
-    DIR* d = opendir(dir.c_str());
-    if (!d) return {};
-    while (dirent* e = readdir(d)) {
-        std::string n = e->d_name;
-        if (n.empty() || n[0] == '.' || extOf(n) != ext) continue;
-        int k = discNumberOf(n);
-        if (k > 0 && saveBaseName(n) == want) found.push_back({k, dir + "/" + n});
+    std::string ext = extOf(path), dir = dirOf(path), fr;
+    auto scan = [&](const std::string& folder) {
+        DIR* d = opendir(folder.c_str());
+        if (!d) return;
+        while (dirent* e = readdir(d)) {
+            std::string n = e->d_name, key;
+            if (n.empty() || n[0] == '.' || extOf(n) != ext) continue;
+            int k = discNumberPath(folder + "/" + n, key);
+            if (k > 0 && key == want) found.push_back({k, folder + "/" + n});
+        }
+        closedir(d);
+    };
+    if (discNumber(baseName(dir) + ".x", fr) > 0) {  // one folder per disc: search the sibling folders
+        std::string parent = dirOf(dir);
+        if (DIR* d = opendir(parent.c_str())) {
+            while (dirent* e = readdir(d)) {
+                std::string n = e->d_name;
+                if (!n.empty() && n[0] != '.') scan(parent + "/" + n);
+            }
+            closedir(d);
+        }
+    } else {
+        scan(dir);
     }
-    closedir(d);
     std::sort(found.begin(), found.end());
     std::vector<std::string> out;
-    for (auto& f : found) out.push_back(f.second);
+    for (auto& f : found)
+        if (out.empty() || out.back() != f.second) out.push_back(f.second);
     return out.size() > 1 ? out : std::vector<std::string>{};
 }
 
 std::string saveBaseName(const std::string& path) {
     std::string b = baseName(path), rest;
-    if (!discNumber(b, rest)) return stripExt(b);
+    // "(Track 1)" belongs to the same game too (a disc's data track picked instead of its .cue).
+    std::string lb = lower(b);
+    size_t tp = lb.find("(track ");
+    if (tp != std::string::npos) {
+        size_t close = lb.find(')', tp);
+        if (close != std::string::npos) {
+            size_t from = tp > 0 && b[tp - 1] == ' ' ? tp - 1 : tp;
+            b = b.substr(0, from) + b.substr(close + 1);
+        }
+    }
+    if (!discNumber(b, rest)) {
+        std::string dir = path.find('/') != std::string::npos ? dirOf(path) : "", fr;
+        if (dir.empty() || discNumber(baseName(dir) + ".x", fr) <= 0) return stripExt(b);
+        rest = fr + " " + lower(stripExt(b));  // "(D2)Policenauts/POLICENAUTS.cue": name from both
+    }
     std::string out;
     for (char c : rest) if (c != '#') out += c;
     // tidy what the disc number leaves behind: "policenauts  [en]" / "pn_" / "game ()"
@@ -609,9 +671,9 @@ static std::string stripDisc(const std::string& title) {
 static void groupDiscs(std::vector<GameEntry>& games) {
     std::map<std::string, std::vector<std::pair<int, size_t>>> groups;
     for (size_t i = 0; i < games.size(); ++i) {
-        std::string rest;
-        int n = discNumber(baseName(games[i].path), rest);
-        if (n > 0) groups[dirOf(games[i].path) + "/" + rest + "#" + std::to_string((int)games[i].system)].push_back({n, i});
+        std::string key;
+        int n = discNumberPath(games[i].path, key);
+        if (n > 0) groups[key + "#" + std::to_string((int)games[i].system)].push_back({n, i});
     }
     std::vector<bool> drop(games.size(), false);
     for (auto& kv : groups) {
@@ -642,6 +704,15 @@ std::vector<GameEntry> scanGames(const std::string& dir, const std::string& cach
     for (auto& f : files) {
         std::string e = extOf(f);
         if (e == "cue" || e == "ccd") cueStems.insert(lower(stripExt(f)));
+        if (e == "cue") {  // every track file a .cue names is part of that disc, not a game of its own
+            std::ifstream in(f);
+            std::string line;
+            while (std::getline(in, line)) {
+                size_t q1 = line.find('"'), q2 = q1 == std::string::npos ? q1 : line.find('"', q1 + 1);
+                if (q2 == std::string::npos || lower(line).find("file") == std::string::npos) continue;
+                cueStems.insert(lower(stripExt(dirOf(f) + "/" + line.substr(q1 + 1, q2 - q1 - 1))));
+            }
+        }
     }
     // Discs listed in an .m3u playlist are shown once, through the playlist.
     std::set<std::string> inPlaylist;

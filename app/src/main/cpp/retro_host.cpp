@@ -12,6 +12,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <dirent.h>
+#include <set>
 
 static RetroHost* g_host = nullptr;
 
@@ -454,13 +455,23 @@ static std::string sramPath(const std::string& dir, const GameEntry& g) {
 // Returns the newest one, or "".
 static std::string oldSramPath(const std::string& dir, const GameEntry& g) {
     std::string want = saveBaseName(g.path), best;
+    // the exact names older versions used: "<file name>.srm" for any disc of this game
+    std::set<std::string> exact;
+    std::vector<std::string> discs = g.discs;
+    for (auto& p : siblingDiscs(g.path)) discs.push_back(p);
+    discs.push_back(g.path);
+    for (auto& p : discs) {
+        std::string b = baseName(p);
+        size_t dot = b.find_last_of('.');
+        exact.insert((dot == std::string::npos ? b : b.substr(0, dot)) + ".srm");
+    }
     time_t bestTime = 0;
     DIR* d = opendir(dir.c_str());
     if (!d) return "";
     while (dirent* e = readdir(d)) {
         std::string n = e->d_name;
         if (n.size() < 5 || n.compare(n.size() - 4, 4, ".srm") != 0) continue;
-        if (saveBaseName(n) != want || n == want + ".srm") continue;
+        if ((saveBaseName(n) != want && !exact.count(n)) || n == want + ".srm") continue;
         struct stat st;
         std::string p = dir + "/" + n;
         if (stat(p.c_str(), &st) == 0 && st.st_size > 0 && st.st_mtime >= bestTime) {
@@ -472,11 +483,23 @@ static std::string oldSramPath(const std::string& dir, const GameEntry& g) {
     return best;
 }
 
+static uint64_t memHash(const void* d, size_t n) {
+    uint64_t h = 1469598103934665603ull;
+    const uint8_t* p = (const uint8_t*)d;
+    for (size_t i = 0; i < n; ++i) h = (h ^ p[i]) * 1099511628211ull;
+    return h;
+}
+
+// Called every second: writes the save only when the game has changed it, so a save made just
+// before quitting is on disk within a second.
 void RetroHost::saveSram() {
     if (!loaded_ || !core_ || netGame_) return;
     void* d = core_->get_memory_data(RETRO_MEMORY_SAVE_RAM);
     size_t n = core_->get_memory_size(RETRO_MEMORY_SAVE_RAM);
     if (!d || !n) return;
+    uint64_t h = memHash(d, n);
+    if (h == sramHash_) return;
+    sramHash_ = h;
     std::string p = sramPath(paths_.saveDir, game_);
     std::string tmp = p + ".tmp";
     FILE* f = std::fopen(tmp.c_str(), "wb");
@@ -487,6 +510,7 @@ void RetroHost::saveSram() {
 }
 
 void RetroHost::loadSram() {
+    sramHash_ = 0;
     if (netGame_) return;
     void* d = core_->get_memory_data(RETRO_MEMORY_SAVE_RAM);
     size_t n = core_->get_memory_size(RETRO_MEMORY_SAVE_RAM);
@@ -503,6 +527,7 @@ void RetroHost::loadSram() {
     size_t got = std::fread(d, 1, n, f);
     (void)got;
     std::fclose(f);
+    sramHash_ = memHash(d, n);
 }
 
 // ---- emulator thread -----------------------------------------------------
@@ -549,7 +574,7 @@ void RetroHost::threadMain() {
             setStatus("Disc " + std::to_string(discIndex_.load() + 1) + " is in. Playing " + game_.title);
         }
 
-        if (clock::now() - lastSave > std::chrono::seconds(30)) {
+        if (clock::now() - lastSave > std::chrono::seconds(1)) {
             saveSram();
             lastSave = clock::now();
         }

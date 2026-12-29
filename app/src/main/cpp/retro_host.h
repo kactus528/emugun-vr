@@ -138,6 +138,7 @@ private:
     std::atomic<int> discCount_{0}, discIndex_{0};
     int discInsertIn_ = 0;  // frames until the new disc goes in (the tray stays open a moment)
     std::string contentPath_;
+    uint64_t sramHash_ = 0;  // of the save last written / loaded
     void refreshDiscs();
     std::atomic<int> pending_{0};
     int pixelFormat_ = 0;
