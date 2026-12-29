@@ -428,7 +428,7 @@ struct CacheRec {
 
 // The cache remembers database entry numbers, so it's only valid for the same database.
 static std::string cacheHeader() {
-    return "#emugun-scan 3 " + std::to_string(sizeof(kDb) / sizeof(kDb[0]));
+    return "#emugun-scan 4 " + std::to_string(sizeof(kDb) / sizeof(kDb[0]));
 }
 
 static std::map<std::string, CacheRec> loadCache(const std::string& file) {
@@ -668,7 +668,7 @@ static std::string stripDisc(const std::string& title) {
     return out.empty() ? title : out;
 }
 
-static void groupDiscs(std::vector<GameEntry>& games) {
+void groupDiscs(std::vector<GameEntry>& games) {
     std::map<std::string, std::vector<std::pair<int, size_t>>> groups;
     for (size_t i = 0; i < games.size(); ++i) {
         std::string key;
@@ -782,7 +782,6 @@ std::vector<GameEntry> scanGames(const std::string& dir, const std::string& cach
         std::fclose(cf);
     }
 
-    groupDiscs(out);
     std::sort(out.begin(), out.end(), [](const GameEntry& a, const GameEntry& b) {
         if (a.system != b.system) return a.system < b.system;
         return lower(a.title) < lower(b.title);

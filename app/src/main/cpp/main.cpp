@@ -351,6 +351,7 @@ struct App {
             for (auto& g : scanGames(dir, cache, marks))
                 if (seen.insert(g.path).second) games.push_back(g);
         }
+        groupDiscs(games);  // after all folders: discs may be in different games folders
         std::stable_sort(games.begin(), games.end(), [](const GameEntry& a, const GameEntry& b) {
             if (a.system != b.system) return a.system < b.system;
             std::string x = a.title, y = b.title;
@@ -977,7 +978,11 @@ struct App {
             {"Recenter (screen in front of me)", {}, [this](int) { recenter(); closePanels(); }},
             {"Rescan games folder", {}, [this](int) { rescan(); }},
         };
+#ifdef EMUGUN_BUILD
+        menuP.title = "EMUGUN VR  build " EMUGUN_BUILD;
+#else
         menuP.title = "EMUGUN VR";
+#endif
         menuP.footer = "Trigger picks. Left/right half of a row: - / +";
         menuP.setItems(std::move(items));
     }

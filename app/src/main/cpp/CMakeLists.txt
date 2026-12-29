@@ -32,6 +32,10 @@ target_include_directories(emugunvr PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party)
 
 target_compile_definitions(emugunvr PRIVATE XR_USE_PLATFORM_ANDROID XR_USE_GRAPHICS_API_OPENGL_ES)
+# The CI build number, shown in the menu title so it's clear which build is installed.
+if(DEFINED ENV{GITHUB_RUN_NUMBER})
+    target_compile_definitions(emugunvr PRIVATE EMUGUN_BUILD="$ENV{GITHUB_RUN_NUMBER}")
+endif()
 target_compile_options(emugunvr PRIVATE -O2 -Wall -Wno-unused-parameter -Wno-missing-field-initializers)
 
 # Keep ANativeActivity_onCreate from being stripped.

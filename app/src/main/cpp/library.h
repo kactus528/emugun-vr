@@ -52,6 +52,9 @@ struct GunMarks {
 
 // Scans a folder (2 levels deep). Results are cached by path/size/date so big folders are quick.
 std::vector<GameEntry> scanGames(const std::string& dir, const std::string& cacheFile, const GunMarks& marks);
+// Merges the separate discs of a game ("(Disc 1)", "(D2)" folders...) into one entry with `discs`.
+// Run once over the games of all folders together.
+void groupDiscs(std::vector<GameEntry>& games);
 
 std::string baseName(const std::string& path);
 uint64_t contentHash(const std::string& path, uint64_t& dataSize);
