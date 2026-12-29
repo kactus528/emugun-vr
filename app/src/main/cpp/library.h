@@ -39,6 +39,7 @@ std::string saveBaseName(const std::string& path);
 // "(Disc N)" number in a file name (0 if none), and the other discs of the same game in its folder
 // (same extension), in disc order; empty if fewer than two.
 int discNumberOf(const std::string& path);
+std::string discDataFile(const std::string& path);  // the file a .cue/.ccd/.m3u points to
 std::vector<std::string> siblingDiscs(const std::string& path);
 
 void resolveCore(GameEntry& g, bool hd);

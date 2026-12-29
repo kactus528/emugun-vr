@@ -589,6 +589,8 @@ static int discNumberPath(const std::string& path, std::string& key) {
     return n;
 }
 
+std::string discDataFile(const std::string& path) { return dataFile(path); }
+
 int discNumberOf(const std::string& path) {
     std::string key;
     return discNumberPath(path, key);

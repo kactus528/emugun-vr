@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <chrono>
 #include <functional>
 #include <set>
 #include <string>
@@ -235,14 +236,22 @@ struct App {
     }
 
     int stateSlot = 1;  // 0..9
+    mutable std::string stateLabelCache;
+    mutable int stateLabelSlot = -1;
+    mutable double stateLabelTime = 0;
     std::string stateLabel() const {
         if (!haveCurrent || !emu.running()) return std::to_string(stateSlot);
+        double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (stateLabelSlot == stateSlot && now - stateLabelTime < 1.0) return stateLabelCache;
+        stateLabelSlot = stateSlot;
+        stateLabelTime = now;
         std::string s = std::to_string(stateSlot);
         struct stat st;
-        if (stat(stateFile(savesDir, current, stateSlot).c_str(), &st) != 0) return s + ": empty";
+        std::string p = emu.resolveStateFile(stateSlot);
+        if (p.empty() || stat(p.c_str(), &st) != 0) return stateLabelCache = s + ": empty";
         char t[32];
         std::strftime(t, sizeof(t), "%b %d %H:%M", std::localtime(&st.st_mtime));
-        return s + ": " + t;
+        return stateLabelCache = s + ": " + t;
     }
 
     std::string biosLabel() const {

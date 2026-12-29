@@ -63,6 +63,7 @@ public:
     void insertDisc(const std::string& path);
     // Save states, per game and emulator, in <saves>/states.
     void saveState(int slot);
+    std::string resolveStateFile(int slot) const;  // existing state file for the slot, or ""
     void loadState(int slot);
 
     void submitInput(const InputFrame& f);
@@ -145,7 +146,10 @@ private:
     void refreshDiscs();
     void adoptCartSaves(const GameEntry& g, const std::vector<std::string>& discs);
     std::string loadableDisc(const std::string& path, System sys);
-    std::vector<std::string> discPaths_;  // the discs the emulator holds, in its order
+    std::vector<std::string> discPaths_;
+    mutable std::mutex stateMutex_;
+    std::vector<std::string> stateStems_;
+    std::string stateCanonical_, stateCore_;  // the discs the emulator holds, in its order
     std::vector<std::string> readDiscList(const GameEntry& g);
     std::atomic<float> emuFps_{0};
     std::atomic<int> pending_{0};

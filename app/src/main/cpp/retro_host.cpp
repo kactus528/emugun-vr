@@ -127,6 +127,34 @@ std::string stateFile(const std::string& saveDir, const GameEntry& g, int slot) 
     return saveDir + "/states/" + b + "." + g.core + ".state" + std::to_string(slot);
 }
 
+// A state saved earlier may carry another name for the same game: the data file a .cue points to
+// (an .iso picked from the list before), or another disc's file. Newest match wins.
+static bool fileExists(const std::string& p);
+std::string RetroHost::resolveStateFile(int slot) const {
+    std::vector<std::string> stems;
+    std::string canonical, core;
+    {
+        std::lock_guard<std::mutex> l(stateMutex_);
+        stems = stateStems_;
+        canonical = stateCanonical_;
+        core = stateCore_;
+    }
+    if (canonical.empty()) return "";
+    std::string c = canonical + std::to_string(slot);
+    if (fileExists(c)) return c;
+    std::string best, suffix = "." + core + ".state" + std::to_string(slot);
+    time_t bestTime = 0;
+    for (auto& s : stems) {
+        std::string p = paths_.saveDir + "/states/" + s + suffix;
+        struct stat st;
+        if (stat(p.c_str(), &st) == 0 && st.st_mtime >= bestTime) {
+            best = p;
+            bestTime = st.st_mtime;
+        }
+    }
+    return best;
+}
+
 void RetroHost::saveState(int slot) {
     push(cmdMutex_, cmds_, [this, slot] {
         if (!loaded_ || !core_) return;
@@ -152,8 +180,8 @@ void RetroHost::loadState(int slot) {
     push(cmdMutex_, cmds_, [this, slot] {
         if (!loaded_ || !core_) return;
         if (netActive_) { setStatus("Save states are off during online play."); return; }
-        std::string p = stateFile(paths_.saveDir, game_, slot);
-        FILE* f = std::fopen(p.c_str(), "rb");
+        std::string p = resolveStateFile(slot);
+        FILE* f = p.empty() ? nullptr : std::fopen(p.c_str(), "rb");
         if (!f) { setStatus("State " + std::to_string(slot) + " is empty."); return; }
         std::fseek(f, 0, SEEK_END);
         long n = std::ftell(f);
@@ -321,6 +349,22 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
         if (saved.size() > 1) discs = saved;
     }
     discPaths_ = discs.size() > 1 ? discs : std::vector<std::string>{g.path};
+    {
+        auto stem = [](const std::string& p) {
+            std::string b = baseName(p);
+            size_t dot = b.find_last_of('.');
+            return dot == std::string::npos ? b : b.substr(0, dot);
+        };
+        std::lock_guard<std::mutex> l(stateMutex_);
+        stateStems_.clear();
+        for (auto& d : discPaths_) {
+            stateStems_.push_back(stem(d));
+            stateStems_.push_back(stem(discDataFile(d)));
+        }
+        std::string c = stateFile(paths_.saveDir, g, 0);
+        stateCanonical_ = c.substr(0, c.size() - 1);
+        stateCore_ = g.core;
+    }
     int startDisc = 0;
     for (size_t i = 0; i < discs.size(); ++i)
         if (discs[i] == g.path && g.discs.size() < 2) startDisc = (int)i;  // boot the disc that was picked
