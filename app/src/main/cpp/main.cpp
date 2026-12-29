@@ -792,6 +792,13 @@ struct App {
                  emu.loadState(stateSlot);
                  closePanels();
              }},
+            {"Emulator speed", [this] {
+                 if (!emu.running()) return std::string("-");
+                 char b[48];
+                 std::snprintf(b, sizeof(b), "%.0f of %.0f fps", emu.emuFps(), emu.fps());
+                 return std::string(b);
+             },
+             [](int) {}},
             {"Change disc", [this] {
                  int n = emu.discCount();
                  if (!emu.running()) return std::string("-");

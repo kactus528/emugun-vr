@@ -338,8 +338,10 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
         if (discs[i] == g.path && g.discs.size() < 2) startDisc = (int)i;  // boot the disc that was picked
     if (discs.size() > 1) {
         // Separate "(Disc N)" files: hand them to the core as a playlist so it can change discs.
-        std::string name;
-        for (char ch : g.title) name += (std::isalnum((unsigned char)ch) || ch == ' ' || ch == '-') ? ch : '_';
+        // Named after disc 1's file: the core names its own save files (the Saturn's RAM cartridge
+        // .bcr) after the content, so this keeps them the same as when disc 1 was loaded directly.
+        std::string name = baseName(discs[0]);
+        if (name.find_last_of('.') != std::string::npos) name = name.substr(0, name.find_last_of('.'));
         std::string m3u = paths_.saveDir + "/" + name + ".m3u";
         if (FILE* f = std::fopen(m3u.c_str(), "w")) {
             for (auto& d : discs) std::fprintf(f, "%s\n", loadable(d).c_str());
@@ -347,6 +349,7 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
             contentPath_ = m3u;
         }
     }
+    if (g.system == System::Saturn) adoptCartSaves(g, discs);
     gi.path = contentPath_.c_str();
     romData_.clear();
     if (!si.need_fullpath) {
@@ -447,6 +450,49 @@ void RetroHost::applyPorts() {
     lgNext_ = 0;
 }
 
+// The Saturn RAM cartridge save is "<content name>.bcr" (or .4mb.bcr) in the save folder. Builds
+// 30-32 named the disc playlist after the game title, so a cartridge save may sit under another
+// name: copy the newest one to the name the core will look for now.
+void RetroHost::adoptCartSaves(const GameEntry& g, const std::vector<std::string>& discs) {
+    auto stem = [](const std::string& p) {
+        std::string b = baseName(p);
+        size_t dot = b.find_last_of('.');
+        return dot == std::string::npos ? b : b.substr(0, dot);
+    };
+    std::string want = stem(contentPath_);
+    std::vector<std::string> names;
+    std::string titled;
+    for (char ch : g.title) titled += (std::isalnum((unsigned char)ch) || ch == ' ' || ch == '-') ? ch : '_';
+    names.push_back(titled);
+    names.push_back(stem(g.path));
+    for (auto& d : discs) names.push_back(stem(d));
+    for (const char* ext : {"bcr", "4mb.bcr"}) {
+        std::string target = paths_.saveDir + "/" + want + "." + ext;
+        if (fileExists(target)) continue;
+        std::string best;
+        time_t bestTime = 0;
+        for (auto& n : names) {
+            std::string p = paths_.saveDir + "/" + n + "." + ext;
+            struct stat st;
+            if (p != target && stat(p.c_str(), &st) == 0 && st.st_size > 0 && st.st_mtime >= bestTime) {
+                best = p;
+                bestTime = st.st_mtime;
+            }
+        }
+        if (best.empty()) continue;
+        FILE* in = std::fopen(best.c_str(), "rb");
+        FILE* out = in ? std::fopen(target.c_str(), "wb") : nullptr;
+        if (in && out) {
+            char buf[65536];
+            size_t k;
+            while ((k = std::fread(buf, 1, sizeof(buf), in)) > 0) std::fwrite(buf, 1, k, out);
+            LOGI("RAM cartridge save %s -> %s", best.c_str(), target.c_str());
+        }
+        if (out) std::fclose(out);
+        if (in) std::fclose(in);
+    }
+}
+
 static std::string sramPath(const std::string& dir, const GameEntry& g) {
     return dir + "/" + saveBaseName(g.path) + ".srm";
 }
@@ -534,7 +580,8 @@ void RetroHost::loadSram() {
 
 void RetroHost::threadMain() {
     using clock = std::chrono::steady_clock;
-    auto lastSave = clock::now();
+    auto lastSave = clock::now(), fpsStart = clock::now();
+    int fpsFrames = 0;
     glReady_ = initGl();
     while (!quit_) {
         std::deque<std::function<void()>> todo;
@@ -567,6 +614,12 @@ void RetroHost::threadMain() {
         } else {
             pending_.fetch_sub(1);
             core_->run();
+        }
+        ++fpsFrames;
+        if (clock::now() - fpsStart >= std::chrono::seconds(1)) {
+            emuFps_ = fpsFrames / std::chrono::duration<float>(clock::now() - fpsStart).count();
+            fpsFrames = 0;
+            fpsStart = clock::now();
         }
         if (discInsertIn_ > 0 && --discInsertIn_ == 0 && core_ && core_->hasDisk) {
             core_->disk.set_eject_state(false);

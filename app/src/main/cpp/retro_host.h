@@ -57,6 +57,7 @@ public:
     // Multi-disc games. discCount() is 0 when the running game can't change discs.
     int discCount() const { return discCount_.load(); }
     int discIndex() const { return discIndex_.load(); }
+    float emuFps() const { return emuFps_.load(); }  // frames the emulator actually ran last second
     void changeDisc(int index);
     // Save states, per game and emulator, in <saves>/states.
     void saveState(int slot);
@@ -140,6 +141,8 @@ private:
     std::string contentPath_;
     uint64_t sramHash_ = 0;  // of the save last written / loaded
     void refreshDiscs();
+    void adoptCartSaves(const GameEntry& g, const std::vector<std::string>& discs);
+    std::atomic<float> emuFps_{0};
     std::atomic<int> pending_{0};
     int pixelFormat_ = 0;
 
