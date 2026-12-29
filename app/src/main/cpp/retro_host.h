@@ -59,6 +59,8 @@ public:
     int discIndex() const { return discIndex_.load(); }
     float emuFps() const { return emuFps_.load(); }  // frames the emulator actually ran last second
     void changeDisc(int index);
+    // Put any disc file in the drive (added to this game's discs and remembered for next time).
+    void insertDisc(const std::string& path);
     // Save states, per game and emulator, in <saves>/states.
     void saveState(int slot);
     void loadState(int slot);
@@ -142,6 +144,9 @@ private:
     uint64_t sramHash_ = 0;  // of the save last written / loaded
     void refreshDiscs();
     void adoptCartSaves(const GameEntry& g, const std::vector<std::string>& discs);
+    std::string loadableDisc(const std::string& path, System sys);
+    std::vector<std::string> discPaths_;  // the discs the emulator holds, in its order
+    std::vector<std::string> readDiscList(const GameEntry& g);
     std::atomic<float> emuFps_{0};
     std::atomic<int> pending_{0};
     int pixelFormat_ = 0;

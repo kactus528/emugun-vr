@@ -533,6 +533,53 @@ struct App {
         foldersP.setItems(std::move(items));
     }
 
+    // Every disc of the running game's system the app knows of (the library, plus the folders
+    // around the current disc), to put in the drive by hand: works whatever the files are called.
+    void buildDiscPicker() {
+        std::set<std::string> found;
+        for (auto& g : games) {
+            if (g.system != current.system) continue;
+            found.insert(g.path);
+            for (auto& d : g.discs) found.insert(d);
+        }
+        std::function<void(const std::string&, int)> scan = [&](const std::string& dir, int depth) {
+            DIR* d = opendir(dir.c_str());
+            if (!d) return;
+            while (dirent* e = readdir(d)) {
+                std::string n = e->d_name;
+                if (n.empty() || n[0] == '.') continue;
+                std::string p = dir + "/" + n;
+                struct stat st;
+                if (stat(p.c_str(), &st) != 0) continue;
+                if (S_ISDIR(st.st_mode)) {
+                    if (depth < 2) scan(p, depth + 1);
+                    continue;
+                }
+                std::string ext = n.substr(n.find_last_of('.') + 1);
+                for (auto& c : ext) c = (char)std::tolower((unsigned char)c);
+                if (ext == "cue" || ext == "chd" || ext == "ccd" || ext == "toc") found.insert(p);
+            }
+            closedir(d);
+        };
+        std::string here = current.path.substr(0, current.path.find_last_of('/'));
+        scan(here.substr(0, here.find_last_of('/')), 0);  // the folder above the disc's folder
+
+        std::vector<PanelItem> items;
+        for (auto& p : found) {
+            std::string dir = p.substr(0, p.find_last_of('/'));
+            std::string label = dir.substr(dir.find_last_of('/') + 1) + " : " + p.substr(p.find_last_of('/') + 1);
+            if (p == current.path) label = "* " + label;
+            items.push_back({label, {}, [this, p](int) {
+                                 emu.insertDisc(p);
+                                 closePanels();
+                             }});
+        }
+        if (items.empty()) items.push_back({"No other discs found", {}, [](int) {}});
+        foldersP.title = "INSERT DISC";
+        foldersP.footer = "Pick the disc the game asks for. It's remembered for next time.";
+        foldersP.setItems(std::move(items));
+    }
+
     void buildBiosFoldersPanel() {
         std::vector<PanelItem> items;
         items.push_back({"+ Add a folder...", {}, [this](int) { openFolderBrowser(true); }});
@@ -791,6 +838,11 @@ struct App {
                  if (!emu.running()) return;
                  emu.loadState(stateSlot);
                  closePanels();
+             }},
+            {"Insert disc...", {}, [this](int) {
+                 if (!emu.running()) return;
+                 buildDiscPicker();
+                 openPanel(foldersP);
              }},
             {"Emulator speed", [this] {
                  if (!emu.running()) return std::string("-");

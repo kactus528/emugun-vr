@@ -311,28 +311,16 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
     c->get_system_info(&si);
     retro_game_info gi{};
     // Beetle Saturn opens .cue/.ccd/.toc/.chd/.m3u only: give a bare disc image a one-track .cue.
-    auto loadable = [&](const std::string& path) {
-        if (g.system != System::Saturn) return path;
-        std::string ext = path.substr(path.find_last_of('.') + 1);
-        for (auto& ch : ext) ch = (char)std::tolower((unsigned char)ch);
-        if (ext != "bin" && ext != "img" && ext != "iso" && ext != "mdf") return path;
-        char head[32] = {};
-        if (FILE* f = std::fopen(path.c_str(), "rb")) {
-            std::fread(head, 1, sizeof(head), f);
-            std::fclose(f);
-        }
-        bool cooked = std::memcmp(head, "SEGA SEGASATURN", 15) == 0;  // 2048-byte sectors
-        std::string cue = paths_.saveDir + "/" + path.substr(path.find_last_of('/') + 1) + ".cue";
-        FILE* f = std::fopen(cue.c_str(), "w");
-        if (!f) return path;
-        std::fprintf(f, "FILE \"%s\" BINARY\n  TRACK 01 %s\n    INDEX 01 00:00:00\n", path.c_str(),
-                     cooked ? "MODE1/2048" : "MODE1/2352");
-        std::fclose(f);
-        return cue;
-    };
+    auto loadable = [&](const std::string& path) { return loadableDisc(path, g.system); };
     contentPath_ = loadable(g.path);
     std::vector<std::string> discs = g.discs;
     if (discs.size() < 2) discs = siblingDiscs(g.path);  // the library didn't group them: find them now
+    if (discs.size() < 2) {
+        // discs the player inserted by hand before ("Insert disc..."), remembered per game
+        std::vector<std::string> saved = readDiscList(g);
+        if (saved.size() > 1) discs = saved;
+    }
+    discPaths_ = discs.size() > 1 ? discs : std::vector<std::string>{g.path};
     int startDisc = 0;
     for (size_t i = 0; i < discs.size(); ++i)
         if (discs[i] == g.path && g.discs.size() < 2) startDisc = (int)i;  // boot the disc that was picked
@@ -491,6 +479,93 @@ void RetroHost::adoptCartSaves(const GameEntry& g, const std::vector<std::string
         if (out) std::fclose(out);
         if (in) std::fclose(in);
     }
+}
+
+// Beetle Saturn opens .cue/.ccd/.toc/.chd/.m3u only: give a bare disc image a one-track .cue.
+std::string RetroHost::loadableDisc(const std::string& path, System sys) {
+    if (sys != System::Saturn) return path;
+    std::string ext = path.substr(path.find_last_of('.') + 1);
+    for (auto& ch : ext) ch = (char)std::tolower((unsigned char)ch);
+    if (ext != "bin" && ext != "img" && ext != "iso" && ext != "mdf") return path;
+    char head[32] = {};
+    if (FILE* f = std::fopen(path.c_str(), "rb")) {
+        std::fread(head, 1, sizeof(head), f);
+        std::fclose(f);
+    }
+    bool cooked = std::memcmp(head, "SEGA SEGASATURN", 15) == 0;  // 2048-byte sectors
+    std::string cue = paths_.saveDir + "/" + path.substr(path.find_last_of('/') + 1) + ".cue";
+    FILE* f = std::fopen(cue.c_str(), "w");
+    if (!f) return path;
+    std::fprintf(f, "FILE \"%s\" BINARY\n  TRACK 01 %s\n    INDEX 01 00:00:00\n", path.c_str(),
+                 cooked ? "MODE1/2048" : "MODE1/2352");
+    std::fclose(f);
+    return cue;
+}
+
+// "<saves>/<game file name>.discs": the discs of a game, one path per line, in order.
+static std::string discListPath(const std::string& saveDir, const GameEntry& g) {
+    std::string b = baseName(g.path);
+    size_t dot = b.find_last_of('.');
+    return saveDir + "/" + (dot == std::string::npos ? b : b.substr(0, dot)) + ".discs";
+}
+
+std::vector<std::string> RetroHost::readDiscList(const GameEntry& g) {
+    std::vector<std::string> out;
+    FILE* f = std::fopen(discListPath(paths_.saveDir, g).c_str(), "r");
+    if (!f) return out;
+    char line[2048];
+    while (std::fgets(line, sizeof(line), f)) {
+        std::string p = line;
+        while (!p.empty() && (p.back() == '\n' || p.back() == '\r')) p.pop_back();
+        if (!p.empty() && fileExists(p) && std::find(out.begin(), out.end(), p) == out.end()) out.push_back(p);
+    }
+    std::fclose(f);
+    if (!out.empty() && std::find(out.begin(), out.end(), g.path) == out.end()) out.insert(out.begin(), g.path);
+    return out;
+}
+
+void RetroHost::insertDisc(const std::string& path) {
+    push(cmdMutex_, cmds_, [this, path] {
+        if (!loaded_ || !core_) return;
+        if (netActive_) { setStatus("Discs can't be changed during online play."); return; }
+        if (!core_->hasDisk || !core_->disk.get_num_images) { setStatus("This emulator can't change discs."); return; }
+        retro_disk_control_callback& dc = core_->disk;
+        unsigned n = dc.get_num_images();
+        std::string want = loadableDisc(path, game_.system);
+        // Already in the list? (the emulator may hold either the file or the .cue made for it)
+        int index = -1;
+        std::vector<std::string>& list = discPaths_;
+        for (size_t i = 0; i < list.size() && i < n; ++i)
+            if (list[i] == path) index = (int)i;
+        dc.set_eject_state(true);
+        if (index < 0) {
+            if (!dc.add_image_index || !dc.replace_image_index || !dc.add_image_index()) {
+                dc.set_eject_state(false);
+                setStatus("Couldn't add that disc.");
+                return;
+            }
+            retro_game_info info{};
+            info.path = want.c_str();
+            if (!dc.replace_image_index(n, &info)) {
+                dc.set_eject_state(false);
+                setStatus("Couldn't open that disc.");
+                return;
+            }
+            index = (int)n;
+            while (list.size() < n) list.push_back("");  // keep positions in step with the emulator
+            list.push_back(path);
+            if (FILE* f = std::fopen(discListPath(paths_.saveDir, game_).c_str(), "w")) {
+                for (auto& p : list) std::fprintf(f, "%s\n", p.c_str());
+                std::fclose(f);
+            }
+        }
+        dc.set_image_index((unsigned)index);
+        discIndex_ = index;
+        discInsertIn_ = 60;
+        refreshDiscs();
+        discIndex_ = index;
+        setStatus("Changing disc...");
+    });
 }
 
 static std::string sramPath(const std::string& dir, const GameEntry& g) {
