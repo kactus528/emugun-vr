@@ -52,7 +52,16 @@ int Panel::pick(const Vec3& o, const Vec3& d, int& side, float& tHit) const {
     int row = (int)std::floor((py - headerH()) / kRowH);
     if (py < headerH() || row < 0 || row >= visibleRows()) return -1;
     bool nav = paged() && row == visibleRows() - 1;
-    side = px < kWidth * (nav ? 0.5f : 0.6f) ? -1 : 1;
+    if (nav) {
+        side = px < kWidth * 0.5f ? -1 : 1;
+    } else if (row < (int)valStart_.size() && valEnd_[row] > 0) {
+        // The "<" arrow (and anything left of the value's middle) steps back; the rest of the
+        // row, including ">" and the label, steps forward.
+        int mid = (valStart_[row] + valEnd_[row]) / 2;
+        side = (px >= valStart_[row] - 30 && px < mid) ? -1 : 1;
+    } else {
+        side = 1;
+    }
     return row;
 }
 
@@ -90,7 +99,10 @@ void Panel::redraw() {
     vals.push_back(std::to_string(page_));
     std::string tabKey = std::to_string(activeTab) + ":" + std::to_string(hoveredTab);
     for (auto& t : tabs) tabKey += "|" + t;
-    if (!dirty_ && vals == lastValues_ && hovered == lastHovered_ && tabKey == lastTabs_) return;
+    if (!dirty_ && vals == lastValues_ && hovered == lastHovered_ && hoveredSide == lastHoveredSide_ &&
+        tabKey == lastTabs_)
+        return;
+    lastHoveredSide_ = hoveredSide;
     lastTabs_ = tabKey;
     dirty_ = false;
     lastValues_ = vals;
@@ -115,6 +127,8 @@ void Panel::redraw() {
     }
     int start = page_ * perPage();
     int n = visibleRows();
+    valStart_.assign(n, 0);
+    valEnd_.assign(n, 0);
     for (int i = 0; i < n; ++i) {
         int y = headerH() + i * kRowH;
         bool hov = i == hovered;
@@ -131,7 +145,17 @@ void Panel::redraw() {
         int maxLabel = (kWidth - 48) / 16 - valChars - (valChars ? 1 : 0);
         bool isPath = !it.label.empty() && (it.label.find('/') != std::string::npos);
         c.text(20, y + 14, fit(it.label, maxLabel, isPath), 2, hov ? 0xffffff : 0xd5dcef);
-        if (!v.empty()) c.text(kWidth - 20 - Canvas::textWidth(v, 2), y + 14, v, 2, 0xffc857);
+        if (!v.empty()) {
+            int x0 = kWidth - 20 - Canvas::textWidth(v, 2), x1 = kWidth - 20;
+            valStart_[i] = x0;
+            valEnd_[i] = x1;
+            c.text(x0, y + 14, v, 2, 0xffc857);
+            if (hov) {  // the arrow that the trigger will use lights up
+                int aw = Canvas::textWidth("<", 2);
+                if (hoveredSide < 0) c.text(x0, y + 14, "<", 2, 0xffffff);
+                else c.text(x1 - aw, y + 14, ">", 2, 0xffffff);
+            }
+        }
     }
     if (!footer.empty())
         c.text(20, headerH() + rows_ * kRowH + 12, fit(footer, (kWidth - 40) / 16, false), 2, 0x8fa0c0);

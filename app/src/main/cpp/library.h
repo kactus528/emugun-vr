@@ -36,6 +36,10 @@ struct GameEntry {
 // Save-file name for a game: the file name without extension, and without "(Disc N)", so every
 // disc of a multi-disc game shares one save (the game expects disc 1's save on disc 2).
 std::string saveBaseName(const std::string& path);
+// "(Disc N)" number in a file name (0 if none), and the other discs of the same game in its folder
+// (same extension), in disc order; empty if fewer than two.
+int discNumberOf(const std::string& path);
+std::vector<std::string> siblingDiscs(const std::string& path);
 
 void resolveCore(GameEntry& g, bool hd);
 

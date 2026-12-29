@@ -793,13 +793,14 @@ struct App {
              }},
             {"Change disc", [this] {
                  int n = emu.discCount();
-                 if (!emu.running() || n < 2) return std::string("-");
+                 if (!emu.running()) return std::string("-");
+                 if (n < 2) return std::string("only 1 disc found");
                  return "Disc " + std::to_string(emu.discIndex() + 1) + " of " + std::to_string(n);
              },
              [this](int d) {
                  int n = emu.discCount();
                  if (!emu.running() || n < 2) return;
-                 emu.changeDisc((emu.discIndex() + (d == 0 ? 1 : d) + n) % n);
+                 emu.changeDisc((emu.discIndex() + (d < 0 ? -1 : 1) + n) % n);
              }},
             {"Eject game", {}, [this](int) { emu.unload(); haveFrame = false; idleKey.clear(); closePanels(); }},
             {"Games folders", [this] { return foldersLabel(); }, [this](int) { buildFoldersPanel(); openPanel(foldersP); }},
@@ -1319,7 +1320,7 @@ struct App {
                 if (row >= 0 || row <= Panel::kTabPick) {
                     s.pointing = true;
                     s.rayLen = tHit;
-                    if (row >= 0) active->hovered = row;
+                    if (row >= 0) { active->hovered = row; active->hoveredSide = side; }
                     else active->hoveredTab = Panel::kTabPick - row;
                     if (s.trigEdge || s.gripEdge) {
                         xr.haptic(h, 0.3f, 0.02f);

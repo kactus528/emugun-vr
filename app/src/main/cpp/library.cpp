@@ -557,6 +557,30 @@ static int discNumber(const std::string& file, std::string& rest) {
     return 0;
 }
 
+int discNumberOf(const std::string& path) {
+    std::string rest;
+    return discNumber(baseName(path), rest);
+}
+
+std::vector<std::string> siblingDiscs(const std::string& path) {
+    std::vector<std::pair<int, std::string>> found;
+    if (discNumberOf(path) <= 0) return {};
+    std::string dir = dirOf(path), want = saveBaseName(path), ext = extOf(path);
+    DIR* d = opendir(dir.c_str());
+    if (!d) return {};
+    while (dirent* e = readdir(d)) {
+        std::string n = e->d_name;
+        if (n.empty() || n[0] == '.' || extOf(n) != ext) continue;
+        int k = discNumberOf(n);
+        if (k > 0 && saveBaseName(n) == want) found.push_back({k, dir + "/" + n});
+    }
+    closedir(d);
+    std::sort(found.begin(), found.end());
+    std::vector<std::string> out;
+    for (auto& f : found) out.push_back(f.second);
+    return out.size() > 1 ? out : std::vector<std::string>{};
+}
+
 std::string saveBaseName(const std::string& path) {
     std::string b = baseName(path), rest;
     if (!discNumber(b, rest)) return stripExt(b);

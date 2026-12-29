@@ -330,13 +330,18 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
         return cue;
     };
     contentPath_ = loadable(g.path);
-    if (g.discs.size() > 1) {
+    std::vector<std::string> discs = g.discs;
+    if (discs.size() < 2) discs = siblingDiscs(g.path);  // the library didn't group them: find them now
+    int startDisc = 0;
+    for (size_t i = 0; i < discs.size(); ++i)
+        if (discs[i] == g.path && g.discs.size() < 2) startDisc = (int)i;  // boot the disc that was picked
+    if (discs.size() > 1) {
         // Separate "(Disc N)" files: hand them to the core as a playlist so it can change discs.
         std::string name;
         for (char ch : g.title) name += (std::isalnum((unsigned char)ch) || ch == ' ' || ch == '-') ? ch : '_';
         std::string m3u = paths_.saveDir + "/" + name + ".m3u";
         if (FILE* f = std::fopen(m3u.c_str(), "w")) {
-            for (auto& d : g.discs) std::fprintf(f, "%s\n", loadable(d).c_str());
+            for (auto& d : discs) std::fprintf(f, "%s\n", loadable(d).c_str());
             std::fclose(f);
             contentPath_ = m3u;
         }
@@ -359,6 +364,7 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
     core_ = c;
     hwRequested_ = false;
     hw_ = {};
+    loadingCore_ = c;  // disc control is registered during load_game
     if (!c->load_game(&gi)) {
         core_ = nullptr;
         setStatus("Couldn't start " + g.title + ". Check the file and BIOS.");
@@ -367,6 +373,11 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
     retro_system_av_info av{};
     c->get_system_av_info(&av);
     discInsertIn_ = 0;
+    if (startDisc > 0 && core_ && core_->hasDisk) {  // before the first frame: just swap
+        core_->disk.set_eject_state(true);
+        core_->disk.set_image_index((unsigned)startDisc);
+        core_->disk.set_eject_state(false);
+    }
     refreshDiscs();
     if (hwRequested_) {
         ensureCoreFbo(av.geometry.max_width, av.geometry.max_height);

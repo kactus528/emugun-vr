@@ -22,6 +22,7 @@ public:
     std::string footer;
     bool open = false;
     int hovered = -1;  // visible row
+    int hoveredSide = 0;  // -1 / +1: which arrow of the hovered row's value is pointed at
     // Optional tab strip under the title (e.g. one tab per system).
     std::vector<std::string> tabs;
     int activeTab = 0, hoveredTab = -1;
@@ -55,7 +56,8 @@ private:
     Canvas canvas_;
     bool dirty_ = true;
     std::vector<std::string> lastValues_;
-    int lastHovered_ = -2;
+    int lastHovered_ = -2, lastHoveredSide_ = 0;
+    std::vector<int> valStart_, valEnd_;  // per visible row: x range of "< value >" (0,0 = none)
 };
 
 // Number pad for typing an IP address.
