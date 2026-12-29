@@ -33,6 +33,10 @@ struct GameEntry {
 };
 
 // Sets core / device ids / ports for the entry's system and gun. hd = use the HD PS1 core.
+// Save-file name for a game: the file name without extension, and without "(Disc N)", so every
+// disc of a multi-disc game shares one save (the game expects disc 1's save on disc 2).
+std::string saveBaseName(const std::string& path);
+
 void resolveCore(GameEntry& g, bool hd);
 
 // Player overrides: games marked as gun games, and chosen gun types. Persisted as a text file.

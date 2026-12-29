@@ -557,6 +557,21 @@ static int discNumber(const std::string& file, std::string& rest) {
     return 0;
 }
 
+std::string saveBaseName(const std::string& path) {
+    std::string b = baseName(path), rest;
+    if (!discNumber(b, rest)) return stripExt(b);
+    std::string out;
+    for (char c : rest) if (c != '#') out += c;
+    // tidy what the disc number leaves behind: "policenauts  [en]" / "pn_" / "game ()"
+    std::string t;
+    for (size_t i = 0; i < out.size(); ++i) {
+        if (out[i] == ' ' && (t.empty() || t.back() == ' ')) continue;
+        t += out[i];
+    }
+    while (!t.empty() && (t.back() == ' ' || t.back() == '_' || t.back() == '-')) t.pop_back();
+    return t.empty() ? stripExt(b) : t;
+}
+
 static std::string stripDisc(const std::string& title) {
     std::string rest;
     if (!discNumber(title + ".x", rest)) return title;

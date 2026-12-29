@@ -11,6 +11,7 @@
 #include <dlfcn.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <dirent.h>
 
 static RetroHost* g_host = nullptr;
 
@@ -435,10 +436,29 @@ void RetroHost::applyPorts() {
 }
 
 static std::string sramPath(const std::string& dir, const GameEntry& g) {
-    std::string b = baseName(g.path);
-    size_t dot = b.find_last_of('.');
-    if (dot != std::string::npos) b = b.substr(0, dot);
-    return dir + "/" + b + ".srm";
+    return dir + "/" + saveBaseName(g.path) + ".srm";
+}
+
+// Saves written before discs shared one: "<disc file name>.srm" for any disc of this game.
+// Returns the newest one, or "".
+static std::string oldSramPath(const std::string& dir, const GameEntry& g) {
+    std::string want = saveBaseName(g.path), best;
+    time_t bestTime = 0;
+    DIR* d = opendir(dir.c_str());
+    if (!d) return "";
+    while (dirent* e = readdir(d)) {
+        std::string n = e->d_name;
+        if (n.size() < 5 || n.compare(n.size() - 4, 4, ".srm") != 0) continue;
+        if (saveBaseName(n) != want || n == want + ".srm") continue;
+        struct stat st;
+        std::string p = dir + "/" + n;
+        if (stat(p.c_str(), &st) == 0 && st.st_size > 0 && st.st_mtime >= bestTime) {
+            best = p;
+            bestTime = st.st_mtime;
+        }
+    }
+    closedir(d);
+    return best;
 }
 
 void RetroHost::saveSram() {
@@ -461,6 +481,13 @@ void RetroHost::loadSram() {
     size_t n = core_->get_memory_size(RETRO_MEMORY_SAVE_RAM);
     if (!d || !n) return;
     FILE* f = std::fopen(sramPath(paths_.saveDir, game_).c_str(), "rb");
+    if (!f) {
+        std::string old = oldSramPath(paths_.saveDir, game_);
+        if (!old.empty()) {
+            LOGI("using older save %s", old.c_str());
+            f = std::fopen(old.c_str(), "rb");
+        }
+    }
     if (!f) return;
     size_t got = std::fread(d, 1, n, f);
     (void)got;
