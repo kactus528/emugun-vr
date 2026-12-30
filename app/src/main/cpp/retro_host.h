@@ -69,6 +69,7 @@ public:
     std::string stateTarget(int slot) const;        // where a state for the disc in the drive goes
     // The game's discs in order, chosen by the player; restarts the game with them.
     void setDiscList(const std::vector<std::string>& discs);
+    void restartGame();  // close and start the running game again (same disc in the drive)
     std::vector<std::string> discList() const { std::lock_guard<std::mutex> l(stateMutex_); return stateDiscs_; }
     void loadState(int slot);
 

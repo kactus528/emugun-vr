@@ -651,6 +651,23 @@ void RetroHost::setDiscList(const std::vector<std::string>& discs) {
     });
 }
 
+void RetroHost::restartGame() {
+    push(cmdMutex_, cmds_, [this] {
+        if (!loaded_ || !core_) return;
+        GameEntry g = game_;
+        bool p2 = player2_;
+        int disc = discIndex_.load();
+        doUnload();
+        doLoad(g, p2);
+        if (disc > 0 && core_ && core_->hasDisk && disc < discCount_.load()) {  // same disc back in
+            core_->disk.set_eject_state(true);
+            core_->disk.set_image_index((unsigned)disc);
+            core_->disk.set_eject_state(false);
+            refreshDiscs();
+        }
+    });
+}
+
 void RetroHost::insertDisc(const std::string& path) {
     push(cmdMutex_, cmds_, [this, path] {
         if (!loaded_ || !core_) return;

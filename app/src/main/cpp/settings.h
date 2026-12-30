@@ -24,6 +24,9 @@ struct Settings {
     int leftPad = 0;
     // Show the emulator's own crosshair (where the game really sees the shot; not on PS1).
     bool emuCrosshair = false;
+    // Saturn CPU cache emulation: false = the emulator's per-game choice (Policenauts gets the
+    // accurate, CPU-heavy "full" mode), true = always the lighter "data only" mode.
+    bool saturnFastCache = false;
     // Game list
     bool showAllGames = false;    // false = light gun games only
     int libTab = 0;               // System shown in the game list

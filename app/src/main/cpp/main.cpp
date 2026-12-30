@@ -331,6 +331,10 @@ struct App {
         emu.setOption("fceumm_zapper_mode", "clightgun");
         emu.setOption("fceumm_show_crosshair", cross ? "enabled" : "disabled");
         emu.setOption("beetle_saturn_virtuagun_input", "Lightgun");
+        // "Fast": lighter CPU cache emulation (Policenauts otherwise gets the CPU-heavy full mode)
+        // and the two SH-2 CPUs kept in step every 8 cycles instead of every instruction.
+        emu.setOption("beetle_saturn_cpucache_emumode", settings.saturnFastCache ? "data" : "auto");
+        emu.setOption("beetle_saturn_sh2_interleave", settings.saturnFastCache ? "8" : "exact");
         emu.setOption("beetle_saturn_virtuagun_crosshair", cross ? "Cross" : "Off");
         // Red in both ports, so it can't be mistaken for EmuGun's own (blue/orange) crosshair.
         emu.setOption("beetle_saturn_crosshair_color_p1", "red");
@@ -1035,6 +1039,14 @@ struct App {
                  settings.msaa = o[std::clamp(i + d, 0, 2)];
                  applyCoreOptions();
                  saveSettings();
+             }},
+            {"Saturn speed", [&S] { return std::string(S.saturnFastCache ? "Fast" : "Accurate"); },
+             [this](int) {
+                 settings.saturnFastCache = !settings.saturnFastCache;
+                 applyCoreOptions();
+                 saveSettings();
+                 // The emulator picks its cache mode when a game starts: restart a running Saturn game.
+                 if (haveCurrent && emu.running() && current.system == System::Saturn) emu.restartGame();
              }},
             {"Upscaler", [this] {
                  std::string n = upscalerName(settings.upscaler);
