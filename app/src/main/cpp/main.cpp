@@ -589,6 +589,52 @@ struct App {
         foldersP.setItems(std::move(items));
     }
 
+    // Save files (.bkr / .srm / .bcr / .sav) in Download and the games folders, to use for the
+    // running game: e.g. a Policenauts save made in another emulator.
+    void buildSaveImporter() {
+        std::set<std::string> found;
+        std::function<void(const std::string&, int)> scan = [&](const std::string& dir, int depth) {
+            if (dir == savesDir) return;
+            DIR* d = opendir(dir.c_str());
+            if (!d) return;
+            while (dirent* e = readdir(d)) {
+                std::string n = e->d_name;
+                if (n.empty() || n[0] == '.') continue;
+                std::string p = dir + "/" + n;
+                struct stat st;
+                if (stat(p.c_str(), &st) != 0) continue;
+                if (S_ISDIR(st.st_mode)) {
+                    if (depth < 2) scan(p, depth + 1);
+                    continue;
+                }
+                std::string l = n;
+                for (auto& c : l) c = (char)std::tolower((unsigned char)c);
+                auto ends = [&](const char* s) {
+                    size_t k = std::strlen(s);
+                    return l.size() >= k && l.compare(l.size() - k, k, s) == 0;
+                };
+                if (ends(".bkr") || ends(".bcr") || ends(".srm") || ends(".sav")) found.insert(p);
+            }
+            closedir(d);
+        };
+        scan("/sdcard/Download", 0);
+        for (auto& d : settings.gamesDirs) scan(d, 0);
+
+        std::vector<PanelItem> items;
+        for (auto& p : found) {
+            std::string dir = p.substr(0, p.find_last_of('/'));
+            std::string label = p.substr(p.find_last_of('/') + 1) + " (" + dir.substr(dir.find_last_of('/') + 1) + ")";
+            items.push_back({label, {}, [this, p](int) {
+                                 emu.importSave(p);
+                                 closePanels();
+                             }});
+        }
+        if (items.empty()) items.push_back({"No save files in Download or your games folders", {}, [](int) {}});
+        foldersP.title = "IMPORT SAVE";
+        foldersP.footer = ".bkr/.srm = internal memory, .bcr = RAM cartridge. The game restarts.";
+        foldersP.setItems(std::move(items));
+    }
+
     void buildBiosFoldersPanel() {
         std::vector<PanelItem> items;
         items.push_back({"+ Add a folder...", {}, [this](int) { openFolderBrowser(true); }});
@@ -851,6 +897,11 @@ struct App {
             {"Insert disc...", {}, [this](int) {
                  if (!emu.running()) return;
                  buildDiscPicker();
+                 openPanel(foldersP);
+             }},
+            {"Import save file...", {}, [this](int) {
+                 if (!emu.running()) return;
+                 buildSaveImporter();
                  openPanel(foldersP);
              }},
             {"Emulator speed", [this] {

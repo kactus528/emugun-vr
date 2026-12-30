@@ -568,6 +568,49 @@ std::vector<std::string> RetroHost::readDiscList(const GameEntry& g) {
     return out;
 }
 
+// Save files from elsewhere (another emulator, a download): Mednafen/RetroArch .bkr or .srm hold
+// the Saturn's internal memory (or any system's battery save), .bcr the Saturn RAM cartridge.
+// The game is closed first (the emulator writes its own saves when it closes), the file copied
+// to this game's save name, and the game started again.
+static std::string sramPath(const std::string& dir, const GameEntry& g);
+void RetroHost::importSave(const std::string& path) {
+    push(cmdMutex_, cmds_, [this, path] {
+        if (!loaded_ || !core_) return;
+        if (netActive_) { setStatus("Saves can't be imported during online play."); return; }
+        std::string lowerName = baseName(path);
+        for (auto& c : lowerName) c = (char)std::tolower((unsigned char)c);
+        auto ends = [&](const char* s) {
+            size_t n = std::strlen(s);
+            return lowerName.size() >= n && lowerName.compare(lowerName.size() - n, n, s) == 0;
+        };
+        GameEntry g = game_;
+        bool p2 = player2_;
+        std::string stem = baseName(contentPath_);
+        if (stem.find_last_of('.') != std::string::npos) stem = stem.substr(0, stem.find_last_of('.'));
+        std::string target;
+        if (ends(".4mb.bcr")) target = paths_.saveDir + "/" + stem + ".4mb.bcr";
+        else if (ends(".bcr")) target = paths_.saveDir + "/" + stem + ".bcr";
+        else if (ends(".bkr") || ends(".srm") || ends(".sav")) target = sramPath(paths_.saveDir, g);
+        else { setStatus("That isn't a save file this app knows."); return; }
+        doUnload();
+        // keep what was there, just in case
+        if (fileExists(target)) std::rename(target.c_str(), (target + ".before-import").c_str());
+        FILE* in = std::fopen(path.c_str(), "rb");
+        FILE* out = in ? std::fopen(target.c_str(), "wb") : nullptr;
+        bool ok = in && out;
+        if (ok) {
+            char buf[65536];
+            size_t k;
+            while ((k = std::fread(buf, 1, sizeof(buf), in)) > 0) ok = std::fwrite(buf, 1, k, out) == k && ok;
+        }
+        if (out) ok = std::fclose(out) == 0 && ok;
+        if (in) std::fclose(in);
+        doLoad(g, p2);
+        setStatus(ok ? "Imported " + baseName(path) + ". Load it from the game's own menu."
+                     : "Couldn't copy " + baseName(path) + ".");
+    });
+}
+
 void RetroHost::insertDisc(const std::string& path) {
     push(cmdMutex_, cmds_, [this, path] {
         if (!loaded_ || !core_) return;

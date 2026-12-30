@@ -61,6 +61,8 @@ public:
     void changeDisc(int index);
     // Put any disc file in the drive (added to this game's discs and remembered for next time).
     void insertDisc(const std::string& path);
+    // Use a save file from another emulator or a download for the running game (restarts it).
+    void importSave(const std::string& path);
     // Save states, per game and emulator, in <saves>/states.
     void saveState(int slot);
     std::string resolveStateFile(int slot) const;  // existing state file for the slot, or ""
