@@ -130,18 +130,29 @@ std::string stateFile(const std::string& saveDir, const GameEntry& g, int slot) 
 // A state saved earlier may carry another name for the same game: the data file a .cue points to
 // (an .iso picked from the list before), or another disc's file. Newest match wins.
 static bool fileExists(const std::string& p);
+// Save states belong to the disc in the drive: disc 1 keeps the plain name, disc N adds ".discN".
+std::string RetroHost::stateTarget(int slot) const {
+    std::lock_guard<std::mutex> l(stateMutex_);
+    if (stateCanonical_.empty()) return "";
+    int d = discIndex_.load();
+    if (!stateMultiDisc_ || d <= 0) return stateCanonical_ + std::to_string(slot);
+    return stateBase_ + ".disc" + std::to_string(d + 1) + "." + stateCore_ + ".state" + std::to_string(slot);
+}
+
 std::string RetroHost::resolveStateFile(int slot) const {
     std::vector<std::string> stems;
-    std::string canonical, core;
+    std::string core;
+    bool multi;
     {
         std::lock_guard<std::mutex> l(stateMutex_);
         stems = stateStems_;
-        canonical = stateCanonical_;
         core = stateCore_;
+        multi = stateMultiDisc_;
     }
-    if (canonical.empty()) return "";
-    std::string c = canonical + std::to_string(slot);
+    std::string c = stateTarget(slot);
+    if (c.empty()) return "";
     if (fileExists(c)) return c;
+    if (multi && discIndex_.load() > 0) return "";  // older states predate per-disc states: disc 1's
     std::string best, suffix = "." + core + ".state" + std::to_string(slot);
     time_t bestTime = 0;
     for (auto& s : stems) {
@@ -166,7 +177,7 @@ void RetroHost::saveState(int slot) {
             return;
         }
         mkdir((paths_.saveDir + "/states").c_str(), 0775);
-        std::string p = stateFile(paths_.saveDir, game_, slot), tmp = p + ".tmp";
+        std::string p = stateTarget(slot), tmp = p + ".tmp";
         FILE* f = std::fopen(tmp.c_str(), "wb");
         bool ok = f && std::fwrite(buf.data(), 1, n, f) == n;
         if (f) ok = (std::fclose(f) == 0) && ok;
@@ -341,14 +352,13 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
     // Beetle Saturn opens .cue/.ccd/.toc/.chd/.m3u only: give a bare disc image a one-track .cue.
     auto loadable = [&](const std::string& path) { return loadableDisc(path, g.system); };
     contentPath_ = loadable(g.path);
-    std::vector<std::string> discs = g.discs;
-    if (discs.size() < 2) discs = siblingDiscs(g.path);  // the library didn't group them: find them now
-    if (discs.size() < 2) {
-        // discs the player inserted by hand before ("Insert disc..."), remembered per game
-        std::vector<std::string> saved = readDiscList(g);
-        if (saved.size() > 1) discs = saved;
-    }
+    // The player's own disc list ("Set up discs..."/"Insert disc...") wins; then the library's
+    // grouping; then a look around the folders.
+    std::vector<std::string> discs = readDiscList(g);
+    if (discs.size() < 2) discs = g.discs;
+    if (discs.size() < 2) discs = siblingDiscs(g.path);
     discPaths_ = discs.size() > 1 ? discs : std::vector<std::string>{g.path};
+    saveIdPath_ = discPaths_[0];  // every disc shares disc 1's game save and RAM cartridge
     {
         auto stem = [](const std::string& p) {
             std::string b = baseName(p);
@@ -357,17 +367,22 @@ void RetroHost::doLoad(const GameEntry& g, bool p2) {
         };
         std::lock_guard<std::mutex> l(stateMutex_);
         stateStems_.clear();
+        stateDiscs_ = discPaths_;
         for (auto& d : discPaths_) {
             stateStems_.push_back(stem(d));
             stateStems_.push_back(stem(discDataFile(d)));
         }
-        std::string c = stateFile(paths_.saveDir, g, 0);
-        stateCanonical_ = c.substr(0, c.size() - 1);
+        GameEntry first = g;
+        first.path = discPaths_[0];
+        std::string c = stateFile(paths_.saveDir, first, 0);
+        stateCanonical_ = c.substr(0, c.size() - 1);  // ".../<disc 1>.<core>.state"
+        stateBase_ = paths_.saveDir + "/states/" + stem(discPaths_[0]);
         stateCore_ = g.core;
+        stateMultiDisc_ = discPaths_.size() > 1;
     }
     int startDisc = 0;
     for (size_t i = 0; i < discs.size(); ++i)
-        if (discs[i] == g.path && g.discs.size() < 2) startDisc = (int)i;  // boot the disc that was picked
+        if (discs[i] == g.path) startDisc = (int)i;  // boot the disc that was picked
     if (discs.size() > 1) {
         // Separate "(Disc N)" files: hand them to the core as a playlist so it can change discs.
         // Named after disc 1's file: the core names its own save files (the Saturn's RAM cartridge
@@ -572,7 +587,6 @@ std::vector<std::string> RetroHost::readDiscList(const GameEntry& g) {
 // the Saturn's internal memory (or any system's battery save), .bcr the Saturn RAM cartridge.
 // The game is closed first (the emulator writes its own saves when it closes), the file copied
 // to this game's save name, and the game started again.
-static std::string sramPath(const std::string& dir, const GameEntry& g);
 void RetroHost::importSave(const std::string& path) {
     push(cmdMutex_, cmds_, [this, path] {
         if (!loaded_ || !core_) return;
@@ -590,7 +604,7 @@ void RetroHost::importSave(const std::string& path) {
         std::string target;
         if (ends(".4mb.bcr")) target = paths_.saveDir + "/" + stem + ".4mb.bcr";
         else if (ends(".bcr")) target = paths_.saveDir + "/" + stem + ".bcr";
-        else if (ends(".bkr") || ends(".srm") || ends(".sav")) target = sramPath(paths_.saveDir, g);
+        else if (ends(".bkr") || ends(".srm") || ends(".sav")) target = sramFile();
         else { setStatus("That isn't a save file this app knows."); return; }
         doUnload();
         // keep what was there, just in case
@@ -608,6 +622,32 @@ void RetroHost::importSave(const std::string& path) {
         doLoad(g, p2);
         setStatus(ok ? "Imported " + baseName(path) + ". Load it from the game's own menu."
                      : "Couldn't copy " + baseName(path) + ".");
+    });
+}
+
+static std::string discListPath(const std::string& saveDir, const GameEntry& g);
+
+// The player's disc list for this game: written under every disc's name (whichever disc is
+// started finds it), then the game restarts with all of them in the emulator.
+void RetroHost::setDiscList(const std::vector<std::string>& discs) {
+    push(cmdMutex_, cmds_, [this, discs] {
+        if (!loaded_ || !core_) return;
+        if (netActive_) { setStatus("Discs can't be changed during online play."); return; }
+        for (auto& d : discs) {
+            GameEntry key = game_;
+            key.path = d;
+            if (FILE* f = std::fopen(discListPath(paths_.saveDir, key).c_str(), "w")) {
+                for (auto& p : discs) std::fprintf(f, "%s\n", p.c_str());
+                std::fclose(f);
+            }
+        }
+        GameEntry g = game_;
+        g.path = discs.empty() ? g.path : discs[0];
+        g.discs.clear();
+        bool p2 = player2_;
+        doUnload();
+        doLoad(g, p2);
+        setStatus(std::to_string(discs.size()) + " discs set up. Change disc switches between them.");
     });
 }
 
@@ -641,6 +681,11 @@ void RetroHost::insertDisc(const std::string& path) {
             index = (int)n;
             while (list.size() < n) list.push_back("");  // keep positions in step with the emulator
             list.push_back(path);
+            {
+                std::lock_guard<std::mutex> l(stateMutex_);
+                stateDiscs_ = list;
+                stateMultiDisc_ = true;
+            }
             if (FILE* f = std::fopen(discListPath(paths_.saveDir, game_).c_str(), "w")) {
                 for (auto& p : list) std::fprintf(f, "%s\n", p.c_str());
                 std::fclose(f);
@@ -655,8 +700,8 @@ void RetroHost::insertDisc(const std::string& path) {
     });
 }
 
-static std::string sramPath(const std::string& dir, const GameEntry& g) {
-    return dir + "/" + saveBaseName(g.path) + ".srm";
+std::string RetroHost::sramFile() const {
+    return paths_.saveDir + "/" + saveBaseName(saveIdPath_.empty() ? game_.path : saveIdPath_) + ".srm";
 }
 
 // Saves written before discs shared one: "<disc file name>.srm" for any disc of this game.
@@ -708,7 +753,7 @@ void RetroHost::saveSram() {
     uint64_t h = memHash(d, n);
     if (h == sramHash_) return;
     sramHash_ = h;
-    std::string p = sramPath(paths_.saveDir, game_);
+    std::string p = sramFile();
     std::string tmp = p + ".tmp";
     FILE* f = std::fopen(tmp.c_str(), "wb");
     if (!f) return;
@@ -723,9 +768,12 @@ void RetroHost::loadSram() {
     void* d = core_->get_memory_data(RETRO_MEMORY_SAVE_RAM);
     size_t n = core_->get_memory_size(RETRO_MEMORY_SAVE_RAM);
     if (!d || !n) return;
-    FILE* f = std::fopen(sramPath(paths_.saveDir, game_).c_str(), "rb");
+    FILE* f = std::fopen(sramFile().c_str(), "rb");
     if (!f) {
-        std::string old = oldSramPath(paths_.saveDir, game_);
+        GameEntry id = game_;
+        id.path = saveIdPath_;
+        id.discs = discPaths_;
+        std::string old = oldSramPath(paths_.saveDir, id);
         if (!old.empty()) {
             LOGI("using older save %s", old.c_str());
             f = std::fopen(old.c_str(), "rb");

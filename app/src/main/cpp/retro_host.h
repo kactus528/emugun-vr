@@ -66,6 +66,10 @@ public:
     // Save states, per game and emulator, in <saves>/states.
     void saveState(int slot);
     std::string resolveStateFile(int slot) const;  // existing state file for the slot, or ""
+    std::string stateTarget(int slot) const;        // where a state for the disc in the drive goes
+    // The game's discs in order, chosen by the player; restarts the game with them.
+    void setDiscList(const std::vector<std::string>& discs);
+    std::vector<std::string> discList() const { std::lock_guard<std::mutex> l(stateMutex_); return stateDiscs_; }
     void loadState(int slot);
 
     void submitInput(const InputFrame& f);
@@ -151,7 +155,11 @@ private:
     std::vector<std::string> discPaths_;
     mutable std::mutex stateMutex_;
     std::vector<std::string> stateStems_;
-    std::string stateCanonical_, stateCore_;  // the discs the emulator holds, in its order
+    std::string stateCanonical_, stateCore_, stateBase_;
+    bool stateMultiDisc_ = false;
+    std::vector<std::string> stateDiscs_;  // copy of discPaths_ for the UI thread
+    std::string saveIdPath_;               // the disc whose name the game save uses (disc 1)
+    std::string sramFile() const;  // the discs the emulator holds, in its order
     std::vector<std::string> readDiscList(const GameEntry& g);
     std::atomic<float> emuFps_{0};
     std::atomic<int> pending_{0};

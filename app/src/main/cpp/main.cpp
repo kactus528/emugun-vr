@@ -545,6 +545,55 @@ struct App {
     // Every disc of the running game's system the app knows of (the library, plus the folders
     // around the current disc), to put in the drive by hand: works whatever the files are called.
     void buildDiscPicker() {
+        buildDiscPicker("INSERT DISC", "Pick the disc the game asks for. It's remembered for next time.",
+                        [this](const std::string& p) {
+                            emu.insertDisc(p);
+                            closePanels();
+                        });
+    }
+
+    // "Set up discs...": the player says which file is disc 1, 2, 3... Every disc shares disc 1's
+    // game save and RAM cartridge; save states are kept per disc.
+    std::vector<std::string> setupDiscs;
+    static std::string discLabel(const std::string& p) {
+        std::string dir = p.substr(0, p.find_last_of('/'));
+        return dir.substr(dir.find_last_of('/') + 1) + " : " + p.substr(p.find_last_of('/') + 1);
+    }
+
+    void buildDiscSetup() {
+        std::vector<PanelItem> items;
+        for (size_t i = 0; i < setupDiscs.size(); ++i) {
+            items.push_back({"Disc " + std::to_string(i + 1) + ": " + discLabel(setupDiscs[i]), {}, [this, i](int) {
+                                 buildDiscPicker("DISC " + std::to_string(i + 1), "Pick the file for this disc.",
+                                                 [this, i](const std::string& p) {
+                                                     setupDiscs[i] = p;
+                                                     buildDiscSetup();
+                                                 });
+                             }});
+        }
+        items.push_back({"+ Add disc " + std::to_string(setupDiscs.size() + 1) + "...", {}, [this](int) {
+                             buildDiscPicker("DISC " + std::to_string(setupDiscs.size() + 1), "Pick the file for this disc.",
+                                             [this](const std::string& p) {
+                                                 setupDiscs.push_back(p);
+                                                 buildDiscSetup();
+                                             });
+                         }});
+        if (setupDiscs.size() > 1)
+            items.push_back({"Remove disc " + std::to_string(setupDiscs.size()), {}, [this](int) {
+                                 setupDiscs.pop_back();
+                                 buildDiscSetup();
+                             }});
+        items.push_back({"Done: restart the game with these discs", {}, [this](int) {
+                             emu.setDiscList(setupDiscs);
+                             closePanels();
+                         }});
+        foldersP.title = "SET UP DISCS";
+        foldersP.footer = "All discs share one game save and RAM cartridge. States are per disc.";
+        foldersP.setItems(std::move(items));
+    }
+
+    void buildDiscPicker(const std::string& title, const std::string& footer,
+                         std::function<void(const std::string&)> onPick) {
         std::set<std::string> found;
         for (auto& g : games) {
             if (g.system != current.system) continue;
@@ -578,14 +627,11 @@ struct App {
             std::string dir = p.substr(0, p.find_last_of('/'));
             std::string label = dir.substr(dir.find_last_of('/') + 1) + " : " + p.substr(p.find_last_of('/') + 1);
             if (p == current.path) label = "* " + label;
-            items.push_back({label, {}, [this, p](int) {
-                                 emu.insertDisc(p);
-                                 closePanels();
-                             }});
+            items.push_back({label, {}, [onPick, p](int) { onPick(p); }});
         }
         if (items.empty()) items.push_back({"No other discs found", {}, [](int) {}});
-        foldersP.title = "INSERT DISC";
-        foldersP.footer = "Pick the disc the game asks for. It's remembered for next time.";
+        foldersP.title = title;
+        foldersP.footer = footer;
         foldersP.setItems(std::move(items));
     }
 
@@ -897,6 +943,13 @@ struct App {
             {"Insert disc...", {}, [this](int) {
                  if (!emu.running()) return;
                  buildDiscPicker();
+                 openPanel(foldersP);
+             }},
+            {"Set up discs...", {}, [this](int) {
+                 if (!emu.running()) return;
+                 setupDiscs = emu.discList();
+                 if (setupDiscs.empty()) setupDiscs.push_back(current.path);
+                 buildDiscSetup();
                  openPanel(foldersP);
              }},
             {"Import save file...", {}, [this](int) {
