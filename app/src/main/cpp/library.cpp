@@ -542,6 +542,17 @@ static int discNumber(const std::string& file, std::string& rest) {
         rest = l.substr(0, p) + "#" + l.substr(end + 1);
         return n;
     }
+    for (size_t p = 0; p + 1 < l.size(); ++p) {  // "_d2_", " d2 ", "-d2" (d + number, not inside a word)
+        if (l[p] != 'd' || !std::isdigit((unsigned char)l[p + 1])) continue;
+        if (p > 0 && std::isalnum((unsigned char)l[p - 1])) continue;
+        size_t end = p + 1;
+        while (end < l.size() && std::isdigit((unsigned char)l[end])) ++end;
+        if (end < l.size() && std::isalnum((unsigned char)l[end])) continue;
+        int n = std::atoi(l.c_str() + p + 1);
+        if (n <= 0 || n > 9) continue;
+        rest = l.substr(0, p) + "#" + l.substr(end);
+        return n;
+    }
     for (const char* word : {"disc", "disk", "cd"}) {
         size_t w = std::strlen(word);
         for (size_t p = l.find(word); p != std::string::npos; p = l.find(word, p + 1)) {
@@ -585,7 +596,8 @@ static int discNumberPath(const std::string& path, std::string& key) {
     }
     std::string dir = dirOf(path), fr;
     n = discNumber(baseName(dir) + ".x", fr);
-    if (n > 0) key = dirOf(dir) + "/" + fr + "/" + lower(baseName(path));
+    // one folder per disc: whatever the file inside is called, it's that disc
+    if (n > 0) key = dirOf(dir) + "/" + fr + "/." + extOf(path);
     return n;
 }
 
@@ -646,7 +658,7 @@ std::string saveBaseName(const std::string& path) {
     if (!discNumber(b, rest)) {
         std::string dir = path.find('/') != std::string::npos ? dirOf(path) : "", fr;
         if (dir.empty() || discNumber(baseName(dir) + ".x", fr) <= 0) return stripExt(b);
-        rest = fr + " " + lower(stripExt(b));  // "(D2)Policenauts/POLICENAUTS.cue": name from both
+        rest = fr;  // "(D2)Policenauts/POLICENAUTS.cue": the folder names the game
     }
     std::string out;
     for (char c : rest) if (c != '#') out += c;
